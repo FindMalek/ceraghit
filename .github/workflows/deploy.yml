@@ -16,7 +16,8 @@ on:
         default: false
 
 concurrency:
-  group: deploy-production
+  # A queued verify run must not replace a queued merge deploy (GitHub keeps one pending run per group).
+  group: ${{ inputs.verify && 'deploy-production-verify' || 'deploy-production' }}
   cancel-in-progress: false
 
 permissions:
@@ -36,6 +37,11 @@ jobs:
     timeout-minutes: 10
     environment: production
     steps:
+      - name: Verify only runs before the cutover
+        if: inputs.verify && vars.PROD_TARGET == 'dokploy'
+        run: |
+          echo "::error::PROD_TARGET is dokploy: a verify run would move the live apps to the verification hosts"
+          exit 1
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -190,6 +196,7 @@ jobs:
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
           PROD_TARGET: ${{ vars.PROD_TARGET }}
+          PRODUCTION_LIVE_WEB_HOST: ${{ vars.PRODUCTION_WEB_HOST }}
           PRODUCTION_VERIFY: ${{ env.VERIFY }}
           PRODUCTION_VERIFY_AUTH: ${{ secrets.PRODUCTION_VERIFY_AUTH }}
           PRODUCTION_CERT: ${{ vars.PRODUCTION_CERT }}
@@ -223,6 +230,7 @@ jobs:
         env:
           SERVICES: ${{ steps.dokploy.outputs.services }}
         run: |
+          [ -n "$SERVICES" ] || { echo "::error::the deploy step reported no services"; exit 1; }
           for entry in $SERVICES; do
             label="${entry%%=*}"; rest="${entry#*=}"; svc="${rest%%=*}"; image="${rest#*=}"
             for i in $(seq 1 36); do
@@ -238,15 +246,38 @@ jobs:
           AUTH: ${{ inputs.verify && secrets.PRODUCTION_VERIFY_AUTH || '' }}
           # A Cloudflare origin certificate is only trusted by Cloudflare; the public check is uptime.yml.
           INSECURE: ${{ vars.PRODUCTION_CERT == 'none' && '1' || '' }}
+          ALIASES: ${{ !inputs.verify && vars.PRODUCTION_WEB_REDIRECT_HOSTS || '' }}
         run: |
-          origin() { curl -fsS --connect-to "$1:443:127.0.0.1:443" ${INSECURE:+-k} ${AUTH:+-u "$AUTH"} "https://$1$2"; }
-          out=$(origin "$API_HOST" /health)
+          # $1 host, $2 path, the rest goes to curl. Retried: a new host may still be getting its certificate.
+          origin() {
+            local host="$1" path="$2"; shift 2
+            for i in 1 2 3 4 5 6; do
+              curl -fsS --connect-to "$host:443:127.0.0.1:443" ${INSECURE:+-k} ${AUTH:+-u "$AUTH"} "$@" "https://$host$path" && return 0
+              sleep 10
+            done
+            return 1
+          }
+          out=$(origin "$API_HOST" /health) || { echo "::error::api health did not answer"; exit 1; }
           echo "$out"
           echo "$out" | grep -q '"env":"production"' || { echo "::error::api is not the production deploy"; exit 1; }
           echo "$out" | grep -q '"db":true' || { echo "::error::api cannot reach Neon"; exit 1; }
           echo "$out" | grep -q '"onlinePayments":true' && { echo "::error::production has no card gateway"; exit 1; }
           origin "$WEB_HOST" / -o /dev/null -w "web %{http_code}\n"
           origin "$DASHBOARD_HOST" /login -o /dev/null -w "dashboard %{http_code}\n"
+          for alias in ${ALIASES//,/ }; do
+            code=$(curl -sS --connect-to "$alias:443:127.0.0.1:443" ${INSECURE:+-k} -o /dev/null -w "%{http_code}" "https://$alias/")
+            echo "$alias $code"
+            case "$code" in 301|302|307|308) ;; *) echo "::error::$alias does not redirect"; exit 1 ;; esac
+          done
+      # The verification hosts hold production data: without the password they must answer 401, nothing else.
+      - name: Verification hosts refuse strangers
+        if: inputs.verify
+        run: |
+          for host in "$WEB_HOST" "$DASHBOARD_HOST" "$API_HOST"; do
+            code=$(curl -sS --connect-to "$host:443:127.0.0.1:443" -o /dev/null -w "%{http_code}" "https://$host/")
+            echo "$host $code"
+            [ "$code" = 401 ] || { echo "::error::$host answers $code without basic auth"; exit 1; }
+          done
 
   smoke:
     needs: [deploy, deploy-dokploy]

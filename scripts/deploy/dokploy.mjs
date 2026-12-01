@@ -149,7 +149,7 @@ async function syncBasicAuth(applicationId, auth) {
 async function syncDomains(applicationId, hosts, port, certificateType) {
   const domains = await query("domain.byApplicationId", { applicationId })
   const wanted = (d) => hosts.includes(d.host) && d.certificateType === certificateType && d.port === port
-  for (const d of domains) if (!wanted(d)) await dokploy("domain.delete", { domainId: d.domainId })
+  // Create first: a live host whose certificate type changes keeps routing until its replacement exists.
   for (const host of hosts) {
     if (domains.some((d) => d.host === host && wanted(d))) continue
     await dokploy("domain.create", {
@@ -161,6 +161,7 @@ async function syncDomains(applicationId, hosts, port, certificateType) {
       domainType: "application",
     })
   }
+  for (const d of domains) if (!wanted(d)) await dokploy("domain.delete", { domainId: d.domainId })
 }
 
 const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
@@ -182,8 +183,15 @@ async function syncRedirects(applicationId, aliases, host) {
 /** Production only: auth, hosts, aliases, and a rolling update that keeps the old container until the new one is healthy. */
 async function configureProduction(applicationId, app) {
   const { auth, certificateType, aliases = [] } = app.production
-  await syncBasicAuth(applicationId, auth)
-  await syncDomains(applicationId, [app.host, ...aliases], app.port, certificateType)
+  const hosts = [app.host, ...aliases]
+  // The verification hosts serve production data: auth exists before they do, and goes only after they are gone.
+  if (auth) {
+    await syncBasicAuth(applicationId, auth)
+    await syncDomains(applicationId, hosts, app.port, certificateType)
+  } else {
+    await syncDomains(applicationId, hosts, app.port, certificateType)
+    await syncBasicAuth(applicationId, auth)
+  }
   await syncRedirects(applicationId, aliases, app.host)
   await dokploy("application.update", {
     applicationId,
@@ -603,6 +611,17 @@ async function production() {
     api: process.env.PROD_API_HOST,
   }
   const environment = await ensureEnvironment(PRODUCTION_PROJECT)
+  // PROD_TARGET can be unset during a rollback while the apps still hold the live names: verify would take them.
+  const liveHost = process.env.PRODUCTION_LIVE_WEB_HOST
+  const web = environment.applications?.find((a) => a.name === "ceraghit-web")
+  if (verify && liveHost && web) {
+    const domains = await query("domain.byApplicationId", { applicationId: web.applicationId })
+    if (domains.some((d) => d.host === liveHost)) {
+      console.error(`::error::ceraghit-web still serves ${liveHost}: verify would take the live site off`)
+      process.exitCode = 1
+      return
+    }
+  }
   const current = await appEnv(environment, "ceraghit-api")
   const { api, front } = productionEnv(process.env)
   const deployed = await deployAll(environment, {

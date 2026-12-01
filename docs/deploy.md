@@ -111,8 +111,10 @@ connections while Vercel still runs. `TRUSTED_PROXY_HOPS` comes from `PRODUCTION
 
 ### settings to add (GitHub, Settings, Environments, `production`)
 
-Production names only. Preview and staging read `GLITCHTIP_DSN`, `OPENOBSERVE_*` and the `S3_ENDPOINT` variable at
-repository level, so the production job uses distinct names and never falls back to theirs.
+Production names only. Preview and staging read the `GLITCHTIP_DSN` and `OPENOBSERVE_*` secrets and the `S3_ENDPOINT`
+variable at repository level, so the production job uses distinct secret names and never falls back to theirs. Restrict
+the `production` environment to the `main` branch (Settings, Environments, Deployment branches): it has no rule today,
+and it now holds the vault key and the R2 write key.
 
 | name | kind | value |
 | :-- | :-- | :-- |
@@ -122,16 +124,18 @@ repository level, so the production job uses distinct names and never falls back
 | `SECRETS_KEY` | secret | **the same key** as the Vercel api project (password manager). A different or missing key makes the api refuse to boot while the vault holds Aramex or Groq credentials |
 | `PRODUCTION_VERIFY_AUTH` | secret | `user:password` for the verification hosts' basic auth, any new value |
 | `PRODUCTION_EMAIL_FROM` | variable | `EMAIL_FROM` of the Vercel api project |
-| `PRODUCTION_OPENOBSERVE_USER`, `PRODUCTION_OPENOBSERVE_PASSWORD` | secret, optional | the ingest-only `ceraghit-production` account; with repository variables `OPENOBSERVE_URL` (and optional `OPENOBSERVE_ORG`, `OPENOBSERVE_STREAM`) |
+| `PRODUCTION_OPENOBSERVE_USER`, `PRODUCTION_OPENOBSERVE_PASSWORD` | secret, optional | the ingest-only `ceraghit-production` account. URL, org and stream are the shared variables `OPENOBSERVE_URL` (required for any export), `OPENOBSERVE_ORG`, `OPENOBSERVE_STREAM`; none is set yet, so telemetry is off until they are |
 | `PRODUCTION_GLITCHTIP_DSN` | secret, optional | the `ceraghit-production` project DSN; also baked into the browser bundles |
 | `PROXY_SECRET` | secret, optional | pins the shared proxy secret (otherwise generated once) |
 | `PRODUCTION_S3_BUCKET`, `PRODUCTION_S3_PUBLIC_URL` | variable, optional | default `ceraghit-prod`, `https://cdn.ceraghit.com` |
 | `PRODUCTION_CERT` | variable, optional | `letsencrypt` (default) or `none` with a Cloudflare origin certificate, see below |
 | `PRODUCTION_TRUSTED_PROXY_HOPS` | variable, optional | 1 (default), 2 behind the Cloudflare proxy |
-| `PRODUCTION_WEB_REDIRECT_HOSTS` | variable | `www.ceraghit.com`: extra storefront hosts, 301 to `PRODUCTION_WEB_HOST` |
+| `PRODUCTION_WEB_REDIRECT_HOSTS` | variable | `www.ceraghit.com`: extra storefront hosts, permanent redirect to `PRODUCTION_WEB_HOST`; the origin check fails if one does not redirect |
 | `PROD_TARGET` | **repository** variable | `dokploy` at the cutover; unset means Vercel |
 
-`DOKPLOY_API_KEY` and `DOKPLOY_PUBLIC_URL` are the repository ones previews use. The images are public on GHCR (the repo
+`DOKPLOY_API_KEY` and `DOKPLOY_PUBLIC_URL` are the repository ones previews use. The images are built on the box that
+serves the shop: `prod-<sha>` images and `/opt/buildx-cache/prod-*` grow with every merge, prune them with the rest
+(see "CI runners"); a full disk takes production down too. The images are public on GHCR (the repo
 is public), so no pull token is needed.
 
 ### verify before the cutover
@@ -140,7 +144,8 @@ Actions, Deploy, Run workflow on `main` with **verify** ticked (refused once `PR
 `migrate` (a no-op when `main` is already migrated), builds the images and deploys the production apps on
 `prod.<PREVIEW_DOMAIN>`, `prod-dashboard.<PREVIEW_DOMAIN>`, `prod-api.<PREVIEW_DOMAIN>`
 (`ceraghit.findmalek.engineer`, Let's Encrypt like staging), every host behind basic auth (`PRODUCTION_VERIFY_AUTH`).
-Vercel and the public names are untouched.
+Vercel and the public names are untouched. The run fails unless all three hosts answer 401 without the password. It is
+also refused while `ceraghit-web` still holds the live storefront host (a rollback that unset `PROD_TARGET` too early).
 
 These hosts **are production**: the real Neon data, the real R2 bucket, live Resend. Basic auth keeps visitors and
 crawlers out (401 for anyone without it, so nothing gets indexed), and the scheduler keeps calling `api.ceraghit.com`, so
@@ -182,7 +187,8 @@ in "rate limits".
 1. Settings above added; a **verify** run green; the read-only checks done on the verification hosts.
 2. Cloudflare: SSL/TLS Full (strict), origin certificate in Dokploy, `PRODUCTION_CERT=none`; Traefik trusts
    Cloudflare's ranges, `PRODUCTION_TRUSTED_PROXY_HOPS=2`; `PRODUCTION_WEB_REDIRECT_HOSTS=www.ceraghit.com`. The four
-   records already have a 300 s TTL (proxied records are 300 s too): lower them to 60 s a day before if they were raised.
+   records are DNS only with a 300 s TTL today, so resolvers drop the Vercel answers within 5 minutes of the change;
+   once proxied, Cloudflare answers with its own addresses and an IP change at home never reaches visitors' caches.
 3. Pause merges to `main`. Set `PROD_TARGET=dokploy`, then Actions, Deploy, Run workflow on `main` (verify **not**
    ticked). The production apps leave the verification hosts and their basic auth and take `ceraghit.com`,
    `www.ceraghit.com`, `dashboard.ceraghit.com`, `api.ceraghit.com`; the origin check must be green. Vercel still serves

@@ -38,7 +38,7 @@ export function checkProductionEnv(env) {
   if (missing.length) problems.push(`missing in the GitHub production environment: ${missing.join(", ")}`)
   if (verify && env.PROD_TARGET === "dokploy")
     problems.push("verify would move the live apps to the verification hosts: PROD_TARGET is already dokploy")
-  if (env.PRODUCTION_VERIFY_AUTH && !/^[^:]+:.+$/.test(env.PRODUCTION_VERIFY_AUTH))
+  if (verify && env.PRODUCTION_VERIFY_AUTH && !/^[^:]+:.+$/.test(env.PRODUCTION_VERIFY_AUTH))
     problems.push("PRODUCTION_VERIFY_AUTH must be user:password")
   // The homelab runs staging and previews next to production: refuse anything that is not the managed services.
   if (env.DATABASE_URL && !hostOf(env.DATABASE_URL)?.endsWith(".neon.tech"))
