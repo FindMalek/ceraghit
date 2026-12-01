@@ -1,11 +1,15 @@
 #!/usr/bin/env node
-// Per-PR previews and the permanent staging on the-keep through the Dokploy API, see docs/deploy.md. Production is still Vercel; the api moves here at the cutover (docs/runbook.md).
+// Per-PR previews, the permanent staging and production (once `PROD_TARGET=dokploy`) on the-keep through the Dokploy API,
+// see docs/deploy.md.
 import { randomBytes } from "node:crypto"
+import { appendFileSync } from "node:fs"
+import { checkProductionEnv, productionEnv, redirectHosts } from "./production-env.mjs"
 
 const MODE = process.argv[2]
 const COMMENT_MARKER = "<!-- ceraghit-preview -->"
 const PREVIEW_PROJECT = "ceraghit-previews"
 const STAGING_PROJECT = "ceraghit-staging"
+const PRODUCTION_PROJECT = "ceraghit-production"
 const POLL_INTERVAL_MS = 5_000
 const POLL_TIMEOUT_MS = 15 * 60_000
 const COMMENT_TITLE =
@@ -125,6 +129,68 @@ async function ensureDomain(applicationId, host, port) {
   })
 }
 
+async function appEnv(environment, name) {
+  const app = environment.applications?.find((a) => a.name === name)
+  return app ? parseEnvBlock((await query("application.one", { applicationId: app.applicationId })).env) : {}
+}
+
+/** Basic auth in front of every host of the app (verification), or none. Dokploy strips the header before the app. */
+async function syncBasicAuth(applicationId, auth) {
+  const { security = [] } = await query("application.one", { applicationId })
+  const username = auth?.slice(0, auth.indexOf(":"))
+  const password = auth?.slice(auth.indexOf(":") + 1)
+  const kept = auth ? security.find((s) => s.username === username) : undefined
+  if (auth && kept) await dokploy("security.update", { securityId: kept.securityId, username, password })
+  else if (auth) await dokploy("security.create", { applicationId, username, password })
+  for (const s of security) if (s !== kept) await dokploy("security.delete", { securityId: s.securityId })
+}
+
+/** Exactly these hosts: verification hosts are dropped when the live ones take over, and the other way round. */
+async function syncDomains(applicationId, hosts, port, certificateType) {
+  const domains = await query("domain.byApplicationId", { applicationId })
+  const wanted = (d) => hosts.includes(d.host) && d.certificateType === certificateType && d.port === port
+  for (const d of domains) if (!wanted(d)) await dokploy("domain.delete", { domainId: d.domainId })
+  for (const host of hosts) {
+    if (domains.some((d) => d.host === host && wanted(d))) continue
+    await dokploy("domain.create", {
+      host,
+      port,
+      https: true,
+      certificateType,
+      applicationId,
+      domainType: "application",
+    })
+  }
+}
+
+const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+async function syncRedirects(applicationId, aliases, host) {
+  const { redirects = [] } = await query("application.one", { applicationId })
+  const wanted = aliases.map((alias) => ({
+    regex: `^https?://${escapeRegex(alias)}/(.*)`,
+    replacement: `https://${host}/\${1}`,
+    permanent: true,
+  }))
+  const same = (r, w) => r.regex === w.regex && r.replacement === w.replacement && r.permanent === w.permanent
+  for (const r of redirects)
+    if (!wanted.some((w) => same(r, w))) await dokploy("redirects.delete", { redirectId: r.redirectId })
+  for (const w of wanted)
+    if (!redirects.some((r) => same(r, w))) await dokploy("redirects.create", { applicationId, ...w })
+}
+
+/** Production only: auth, hosts, aliases, and a rolling update that keeps the old container until the new one is healthy. */
+async function configureProduction(applicationId, app) {
+  const { auth, certificateType, aliases = [] } = app.production
+  await syncBasicAuth(applicationId, auth)
+  await syncDomains(applicationId, [app.host, ...aliases], app.port, certificateType)
+  await syncRedirects(applicationId, aliases, app.host)
+  await dokploy("application.update", {
+    applicationId,
+    updateConfigSwarm: { Parallelism: 1, Order: "start-first", FailureAction: "rollback" },
+  })
+}
+
 async function deployApp(environment, app) {
   const { applicationId } = await ensureApplication(environment, app.name)
   // Only a long-lived read token: Dokploy keeps registry logins for the whole box, and a workflow's own token expires
@@ -144,7 +210,8 @@ async function deployApp(environment, app) {
     buildSecrets: null,
     createEnvFile: false,
   })
-  await ensureDomain(applicationId, app.host, app.port)
+  if (app.production) await configureProduction(applicationId, app)
+  else await ensureDomain(applicationId, app.host, app.port)
   await dokploy("application.deploy", { applicationId })
   const { appName } = await query("application.one", { applicationId })
   return { ...app, applicationId, appName, projectId: environment.projectId, status: "building" }
@@ -186,26 +253,32 @@ async function waitWithRetry(deployed, onChange) {
   return deployed.every((d) => d.status === "ready")
 }
 
-/** OpenObserve: the preview service account from repo secrets, so previews never write with the production account. */
-function telemetryEnv() {
+/**
+ * OpenObserve and GlitchTip from whatever the calling workflow passed: the preview accounts for previews and staging,
+ * the production ones (only ever mapped in the production job of deploy.yml) for production.
+ */
+function telemetryEnv(appEnv) {
   return {
     OPENOBSERVE_URL: process.env.OPENOBSERVE_URL,
     OPENOBSERVE_ORG: process.env.OPENOBSERVE_ORG,
     OPENOBSERVE_USER: process.env.OPENOBSERVE_USER,
     OPENOBSERVE_PASSWORD: process.env.OPENOBSERVE_PASSWORD,
     OPENOBSERVE_STREAM: process.env.OPENOBSERVE_STREAM,
-    // GlitchTip: the preview project's DSN from a repo secret, never the production one. Without it nothing is set.
-    ...(process.env.GLITCHTIP_DSN ? { GLITCHTIP_DSN: process.env.GLITCHTIP_DSN, GLITCHTIP_ENV: "preview" } : {}),
+    // GlitchTip: GLITCHTIP_ENV must equal APP_ENV or the api refuses to boot. Without a DSN nothing is set.
+    ...(process.env.GLITCHTIP_DSN
+      ? { GLITCHTIP_DSN: process.env.GLITCHTIP_DSN, GLITCHTIP_ENV: appEnv === "production" ? "production" : "preview" }
+      : {}),
     LOG_LEVEL: process.env.LOG_LEVEL || "info",
   }
 }
 
 /** The api goes first: web and dashboard reach it by its swarm service name on dokploy-network. */
-async function deployAll(environment, { tag, hosts, apiEnv, mailAuth }) {
+async function deployAll(environment, { tag, hosts, apiEnv, mailAuth, frontEnv = {}, proxySecret, production }) {
   const suffix = tag.startsWith("pr-") ? `-${tag}` : ""
   const urls = Object.fromEntries(Object.entries(hosts).map(([k, h]) => [k, `https://${h}`]))
-  // Shared by the three apps so the api trusts the visitor address the web and dashboard proxies forward.
-  const proxySecret = randomBytes(24).toString("hex")
+  // Shared by the three apps so the api trusts the visitor address the web and dashboard proxies forward. Production
+  // keeps one across deploys (the api also uses it to refresh the shop cache), previews get a fresh one.
+  proxySecret ??= randomBytes(24).toString("hex")
   // The api sends over the internal network, so only the UI and the read api sit behind the basic auth.
   const mail =
     hosts.mail && mailAuth
@@ -225,6 +298,7 @@ async function deployAll(environment, { tag, hosts, apiEnv, mailAuth }) {
     image: IMAGE("api", tag),
     host: hosts.api,
     port: 3001,
+    production,
     env: {
       NODE_ENV: "production",
       WEB_URL: urls.web,
@@ -233,18 +307,19 @@ async function deployAll(environment, { tag, hosts, apiEnv, mailAuth }) {
       // 1 = Traefik alone in front; 2 = Cloudflare proxy + Traefik. How to pick: "rate limits" in docs/deploy.md.
       TRUSTED_PROXY_HOPS: process.env.API_TRUSTED_PROXY_HOPS || "1",
       MAILPIT_URL: mail ? `http://${mail.appName}:8025` : undefined,
-      ...telemetryEnv(),
+      ...telemetryEnv(apiEnv.APP_ENV),
       ...apiEnv,
     },
   })
   const front = {
     API_URL: `http://${api.appName}:3001`,
     WEB_URL: urls.web,
-    APP_ENV: "preview",
+    APP_ENV: apiEnv.APP_ENV,
     DEPLOY_ENV: apiEnv.DEPLOY_ENV || tag,
     PROXY_SECRET: proxySecret,
     S3_ENDPOINT: process.env.S3_ENDPOINT,
-    ...telemetryEnv(),
+    ...telemetryEnv(apiEnv.APP_ENV),
+    ...frontEnv,
   }
   const web = await deployApp(environment, {
     name: `ceraghit-web${suffix}`,
@@ -252,6 +327,7 @@ async function deployAll(environment, { tag, hosts, apiEnv, mailAuth }) {
     image: IMAGE("web", tag),
     host: hosts.web,
     port: 3000,
+    production: production && { ...production, aliases: production.webAliases },
     env: front,
   })
   const dashboard = await deployApp(environment, {
@@ -260,6 +336,7 @@ async function deployAll(environment, { tag, hosts, apiEnv, mailAuth }) {
     image: IMAGE("dashboard", tag),
     host: hosts.dashboard,
     port: 3002,
+    production,
     env: front,
   })
   return mail ? [web, dashboard, api, mail] : [web, dashboard, api]
@@ -507,7 +584,57 @@ async function staging() {
   if (!ok) process.exitCode = 1
 }
 
-const MODES = { "preview-up": previewUp, "preview-down": previewDown, "comment-failed": commentFailed, staging }
+/**
+ * Production: Neon, R2 and Resend from the GitHub `production` environment, no database of its own and none of the
+ * preview helpers. `PRODUCTION_VERIFY=true` puts the same apps on verification hosts behind basic auth before the DNS
+ * cutover; a live run drops those hosts and the auth again. Runbook: "production on Dokploy" in docs/deploy.md.
+ */
+async function production() {
+  const problems = checkProductionEnv(process.env)
+  if (problems.length) {
+    for (const p of problems) console.error(`::error::${p}`)
+    process.exitCode = 1
+    return
+  }
+  const verify = process.env.PRODUCTION_VERIFY === "true"
+  const hosts = {
+    web: process.env.PROD_WEB_HOST,
+    dashboard: process.env.PROD_DASHBOARD_HOST,
+    api: process.env.PROD_API_HOST,
+  }
+  const environment = await ensureEnvironment(PRODUCTION_PROJECT)
+  const current = await appEnv(environment, "ceraghit-api")
+  const { api, front } = productionEnv(process.env)
+  const deployed = await deployAll(environment, {
+    tag: requireEnv("IMAGE_TAG"),
+    hosts,
+    apiEnv: api,
+    frontEnv: front,
+    proxySecret: process.env.PROXY_SECRET || current.PROXY_SECRET,
+    production: {
+      auth: verify ? process.env.PRODUCTION_VERIFY_AUTH : undefined,
+      certificateType: process.env.PRODUCTION_CERT || "letsencrypt",
+      webAliases: verify ? [] : redirectHosts(process.env.PROD_WEB_REDIRECT_HOSTS),
+    },
+  })
+  const ok = await waitWithRetry(deployed, async () => {})
+  for (const d of deployed) console.info(`${d.label}: ${d.status} https://${d.host} (service ${d.appName})`)
+  // The workflow checks on the swarm that each service really runs the new image (a failed start rolls back).
+  if (process.env.GITHUB_OUTPUT)
+    appendFileSync(
+      process.env.GITHUB_OUTPUT,
+      `services=${deployed.map((d) => `${d.label}=${d.appName}=${d.image}`).join(" ")}\n`,
+    )
+  if (!ok) process.exitCode = 1
+}
+
+const MODES = {
+  "preview-up": previewUp,
+  "preview-down": previewDown,
+  "comment-failed": commentFailed,
+  staging,
+  production,
+}
 const run = MODES[MODE]
 if (!run) {
   console.error(`unknown mode "${MODE}", expected ${Object.keys(MODES).join(" | ")}`)
