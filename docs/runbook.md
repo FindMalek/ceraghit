@@ -6,9 +6,9 @@ Operator notes for the production shop. The owner's guide is `docs/handover.md` 
 
 | what | where | who owns the account |
 | :-- | :-- | :-- |
-| storefront `ceraghit.com` (`www` redirects to it) | Vercel project `ceraghit-web` | studio team, operator admin |
-| dashboard `dashboard.ceraghit.com` | Vercel `ceraghit-dashboard` | same |
-| api `api.ceraghit.com` | Vercel `ceraghit-api` | same |
+| storefront `ceraghit.com` (`www` redirects to it) | Vercel project `ceraghit-web`, or Dokploy `ceraghit-production` once `PROD_TARGET=dokploy` (see "cutover to Dokploy") | studio team, operator admin |
+| dashboard `dashboard.ceraghit.com` | Vercel `ceraghit-dashboard` (same switch) | same |
+| api `api.ceraghit.com` | Vercel `ceraghit-api` (same switch) | same |
 | database | Neon, production branch, pooled url | operator, owner billing |
 | photos `cdn.ceraghit.com` | Cloudflare R2 bucket `ceraghit-prod` (backup bucket `ceraghit-backup`) | studio Cloudflare account |
 | DNS | Cloudflare zone `ceraghit.com`, records DNS only (Vercel terminates TLS) | studio |
@@ -63,6 +63,8 @@ also runs `jobs.yml`. Details and the previews/staging flow: `docs/deploy.md`. F
   person. A password changed any other way does not exist.
 
 ### rollback
+
+On Dokploy (`PROD_TARGET=dokploy`) the rollbacks are in "production on Dokploy" in `docs/deploy.md`. On Vercel:
 
 1. App problem: Vercel "Instant Rollback" per project to the previous production deployment, or
    `vercel rollback <deployment-url> --scope <team>`. Safe because migrations are additive, so the old code runs on the new
@@ -219,19 +221,19 @@ address on the order or request.
 Run these against the production `DATABASE_URL` (Neon, direct connection) with `psql`, after checking the row count with a
 `select` using the same `where`.
 
-## cutover to Dokploy (api only)
+## cutover to Dokploy
 
-The production api is moving from Vercel to Dokploy (Traefik in front, like the previews); web and dashboard stay on Vercel.
-Not implemented yet: `scripts/deploy/dokploy.mjs` has no production mode and `deploy.yml` still ships the api with
-`vercel deploy`. Remaining, in order:
+All three apps move from Vercel to the Dokploy project `ceraghit-production` on the-keep; Neon, R2, Resend, the
+scheduler and the DNS zone stay where they are. The code is in: `deploy.yml` targets Dokploy when the repository
+variable `PROD_TARGET` is `dokploy` (unset = Vercel), `scripts/deploy/dokploy.mjs production` builds the env from the
+GitHub `production` environment only. Settings to add, the verification run, certificates behind the Cloudflare proxy,
+the real-visitor-address setup, the DNS records, the order and the rollback: "production on Dokploy" in `docs/deploy.md`.
 
-- [ ] `deploy.yml`: replace the api matrix entry with a Dokploy deploy (image build, push, Dokploy app update); keep web and dashboard on Vercel; migrations still run first.
-- [ ] `dokploy.mjs`: a production mode with `APP_ENV=production`, `DEPLOY_ENV=production`, Neon `DATABASE_URL`, live S3 and `SECRETS_KEY` (never the preview helpers); `env.ts` still refuses a mismatch.
-- [ ] `TRUSTED_PROXY_HOPS`: set `API_TRUSTED_PROXY_HOPS` (1 behind Traefik, 2 with the Cloudflare proxy) and check it with the spoofed `x-forwarded-for` probe in "rate limits" of `docs/deploy.md`. Vercel stops setting it for the api once it leaves.
-- [ ] `PROXY_SECRET`: same value on the api (Dokploy) and the web and dashboard Vercel projects.
-- [ ] Web and dashboard `API_URL` points at the new api host; redeploy both.
-- [ ] `API_PUBLIC_URL` and `WEB_URL` on the api, then CORS and CSRF origins (the api allows `WEB_URL` and the dashboard origin): check a login and an order from both sites.
-- [ ] `S3_PUBLIC_URL` and the CSP image sources still match the bucket; uploads and photos load.
-- [ ] Trigger.dev: update `CERAGHIT_API_URL` (prod environment) to the new api URL and keep `CRON_SECRET`; run one job by hand.
-- [ ] `PRODUCTION_API_HOST` (GitHub var) is the new host so the `deploy.yml` smoke and health checks hit the right api.
-- [ ] After DNS moves: login, order, a cron run, and `docs/release.md` items re-ticked.
+- [ ] production settings added (names in `docs/deploy.md`), `SECRETS_KEY` identical to the Vercel api's
+- [ ] Deploy run with **verify**: green, read-only checks done on `prod*.ceraghit.findmalek.engineer`
+- [ ] origin certificate in Dokploy, `PRODUCTION_CERT=none`, Cloudflare SSL Full (strict)
+- [ ] Traefik trusts Cloudflare's ranges, `PRODUCTION_TRUSTED_PROXY_HOPS=2`, forged-header probe passes after the flip
+- [ ] merges paused, `PROD_TARGET=dokploy`, Deploy run, origin check green
+- [ ] Cloudflare records for `@`, `www`, `api`, `dashboard` to `home.findmalek.engineer`, proxied
+- [ ] login, a photo upload, a Trigger.dev run by hand, `uptime.yml` green, `docs/release.md` items re-ticked
+- [ ] days later: Vercel job and `VERCEL_*` secrets removed (own PR), then the three Vercel projects deleted, last

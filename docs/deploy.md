@@ -1,6 +1,7 @@
 # deploy
 
-Production is Vercel + Neon + Cloudflare R2. Previews run on the-keep (Dokploy) with their own database and bucket.
+Production is Vercel + Neon + Cloudflare R2, moving to Dokploy on the-keep (still Neon + R2) behind the `PROD_TARGET`
+switch: see "production on Dokploy" below. Previews run on the-keep (Dokploy) with their own database and bucket.
 Nothing is shared between the two: see `.cursor/rules/02-environments-and-payments.mdc` for the matrix.
 
 ## CI runners
@@ -58,7 +59,9 @@ demo data, the dev bucket under `staging/`, `noindex`. Variables: `STAGING_WEB_H
 
 ## production (merge to main)
 
-`.github/workflows/deploy.yml`, in the `production` GitHub environment:
+`.github/workflows/deploy.yml`, in the `production` GitHub environment. The repository variable `PROD_TARGET` picks
+where: unset or `vercel` is the flow below, `dokploy` swaps step 2 for the homelab (next section). Migrations and the
+owner login run first either way.
 
 1. `migrate`: applies Drizzle migrations to Neon and creates the owner login if it does not exist (`admin-cli.ts`). An
    existing login keeps its password: the owner changes it in the dashboard (Profil, "Changer mon mot de passe"), and a
@@ -76,7 +79,155 @@ so only `main` could ever build, even if Git is reconnected by mistake. `migrate
 The api does not migrate itself in production (`BOOTSTRAP=false`). The first real catalogue is loaded once with
 `DATABASE_URL=<neon> pnpm db:seed:catalog`; after that the owner edits everything in the dashboard.
 
-### migrations
+### production on Dokploy
+
+Off until `PROD_TARGET=dokploy` (repository variable). Merging the code that supports it changes nothing: Vercel keeps
+deploying and serving until the cutover below. Neon stays the database (managed backups and point-in-time restore for
+real orders), R2 stays the bucket, Resend the mail; only the three apps move.
+
+What `deploy.yml` does when it targets Dokploy (`dokploy` or a manual run with `verify` ticked):
+
+1. `images`, in parallel with `migrate`: builds `ghcr.io/findmalek/ceraghit-{api,web,dashboard}:prod-<sha>` on the-keep.
+   Production gets its own images because the web build bakes in `S3_PUBLIC_URL` (the CDN host the photo optimiser may
+   fetch, `next.config.ts`) and both Next apps bake `NEXT_PUBLIC_GLITCHTIP_*`; the `:main` / `sha-` images keep them
+   empty, which previews and staging need. `turbo.json` hashes `S3_PUBLIC_URL`, so the remote cache never hands back a
+   build made without it.
+2. `migrate`: unchanged, Neon first.
+3. `deploy-dokploy`: `node scripts/deploy/dokploy.mjs production` updates the Dokploy project `ceraghit-production`
+   (apps `ceraghit-api`, `ceraghit-web`, `ceraghit-dashboard`, no database of its own). It stops before touching Dokploy
+   when a required name is missing (it prints the names, never values), when `DATABASE_URL` is not a Neon host or
+   `S3_ENDPOINT` is not R2 (`scripts/deploy/production-env.mjs`, tested in `scripts/test/production-env.test.mjs`).
+   Each app gets a rolling update (`start-first`, `rollback`): the old container serves until the new one passes its
+   Docker health check, and a new one that never does is rolled back. Then the job checks on the swarm that every
+   service runs the `prod-<sha>` image, and asks the origin itself (`--connect-to` 127.0.0.1): `/health` must say
+   `env:production`, `db:true` and not `onlinePayments:true`, the storefront and `/login` must answer.
+4. `smoke`: the public names, as before (until the DNS moves they still answer from Vercel).
+
+Env of the apps: the same names as the Vercel table in "one-time setup", from the GitHub `production` environment only.
+`PROXY_SECRET` is generated on the first deploy and kept in the api app's env (all three apps redeploy together; set the
+`PROXY_SECRET` secret to pin a value). `DATABASE_URL` is the direct url `migrate` already uses: a long-running container
+keeps its own pool (`DB_POOL_MAX=5`), so Neon's pooler is not needed; check the Neon compute allows the extra 5
+connections while Vercel still runs. `TRUSTED_PROXY_HOPS` comes from `PRODUCTION_TRUSTED_PROXY_HOPS` (default 1).
+
+### settings to add (GitHub, Settings, Environments, `production`)
+
+Production names only. Preview and staging read the `GLITCHTIP_DSN` and `OPENOBSERVE_*` secrets and the `S3_ENDPOINT`
+variable at repository level, so the production job uses distinct secret names and never falls back to theirs. Restrict
+the `production` environment to the `main` branch (Settings, Environments, Deployment branches): it has no rule today,
+and it now holds the vault key and the R2 write key.
+
+| name | kind | value |
+| :-- | :-- | :-- |
+| `DATABASE_URL`, `CRON_SECRET` | secret | already there |
+| `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | secret | the R2 values of the Vercel api project (also what `backup.yml` reads) |
+| `RESEND_API_KEY` | secret | from the Vercel api project |
+| `SECRETS_KEY` | secret | **the same key** as the Vercel api project (password manager). A different or missing key makes the api refuse to boot while the vault holds Aramex or Groq credentials |
+| `PRODUCTION_VERIFY_AUTH` | secret | `user:password` for the verification hosts' basic auth, any new value |
+| `PRODUCTION_EMAIL_FROM` | variable | `EMAIL_FROM` of the Vercel api project |
+| `PRODUCTION_OPENOBSERVE_USER`, `PRODUCTION_OPENOBSERVE_PASSWORD` | secret, optional | the ingest-only `ceraghit-production` account. URL, org and stream are the shared variables `OPENOBSERVE_URL` (required for any export), `OPENOBSERVE_ORG`, `OPENOBSERVE_STREAM`; none is set yet, so telemetry is off until they are |
+| `PRODUCTION_GLITCHTIP_DSN` | secret, optional | the `ceraghit-production` project DSN; also baked into the browser bundles |
+| `PROXY_SECRET` | secret, optional | pins the shared proxy secret (otherwise generated once) |
+| `PRODUCTION_S3_BUCKET`, `PRODUCTION_S3_PUBLIC_URL` | variable, optional | default `ceraghit-prod`, `https://cdn.ceraghit.com` |
+| `PRODUCTION_CERT` | variable, optional | `letsencrypt` (default) or `none` with a Cloudflare origin certificate, see below |
+| `PRODUCTION_TRUSTED_PROXY_HOPS` | variable, optional | 1 (default), 2 behind the Cloudflare proxy |
+| `PRODUCTION_WEB_REDIRECT_HOSTS` | variable | `www.ceraghit.com`: extra storefront hosts, permanent redirect to `PRODUCTION_WEB_HOST`; the origin check fails if one does not redirect |
+| `PROD_TARGET` | **repository** variable | `dokploy` at the cutover; unset means Vercel |
+
+`DOKPLOY_API_KEY` and `DOKPLOY_PUBLIC_URL` are the repository ones previews use. The images are built on the box that
+serves the shop: `prod-<sha>` images and `/opt/buildx-cache/prod-*` grow with every merge, prune them with the rest
+(see "CI runners"); a full disk takes production down too. The images are public on GHCR (the repo
+is public), so no pull token is needed.
+
+### verify before the cutover
+
+Actions, Deploy, Run workflow on `main` with **verify** ticked (refused once `PROD_TARGET` is `dokploy`). It runs
+`migrate` (a no-op when `main` is already migrated), builds the images and deploys the production apps on
+`prod.<PREVIEW_DOMAIN>`, `prod-dashboard.<PREVIEW_DOMAIN>`, `prod-api.<PREVIEW_DOMAIN>`
+(`ceraghit.findmalek.engineer`, Let's Encrypt like staging), every host behind basic auth (`PRODUCTION_VERIFY_AUTH`).
+Vercel and the public names are untouched. The run fails unless all three hosts answer 401 without the password. It is
+also refused while `ceraghit-web` still holds the live storefront host (a rollback that unset `PROD_TARGET` too early).
+
+These hosts **are production**: the real Neon data, the real R2 bucket, live Resend. Basic auth keeps visitors and
+crawlers out (401 for anyone without it, so nothing gets indexed), and the scheduler keeps calling `api.ceraghit.com`, so
+nothing runs there on its own. Check read-only: storefront pages and photos, product pages, language switch, dashboard
+login and lists, `/health`. Do not place orders or save settings there (an order is a real order and mails real
+people); dashboard uploads fail there anyway, the R2 CORS rule only allows the real origins.
+
+### certificates and the Cloudflare proxy
+
+Recommended: proxy on (orange cloud) for `ceraghit.com`, `www`, `api`, `dashboard`. The home address stays hidden, a new
+home IP is absorbed (the records point at `home.findmalek.engineer`, which the DDNS keeps current, and Cloudflare follows
+it), and Cloudflare's edge serves the public certificate. Traefik on the-keep has two resolvers: `letsencrypt` (HTTP-01,
+what staging and the verification hosts use) and `vercel` (DNS-01 on the Vercel DNS zone `findmalek.engineer`, useless
+for `ceraghit.com`). There is no Cloudflare DNS-01 resolver. So with the proxy on:
+
+- **Cloudflare origin certificate (recommended, supported as is)**: SSL/TLS mode Full (strict); SSL/TLS, Origin Server,
+  create a certificate for `ceraghit.com` and `*.ceraghit.com` (15 years); add it in Dokploy, Settings, Certificates
+  (it lands in `/etc/dokploy/traefik/dynamic/certificates/`); set `PRODUCTION_CERT=none`. Traefik serves it for those
+  names and does not ask Let's Encrypt for a name a loaded certificate covers. Only Cloudflare trusts it: the proxy must
+  stay on for all four records, and the deploy's origin check uses `-k`.
+- Let's Encrypt HTTP-01 through the proxy (`PRODUCTION_CERT=letsencrypt`) only works while Cloudflare passes
+  `/.well-known/acme-challenge/` over plain HTTP: "Always Use HTTPS" off, or a rule exempting that path. Renewal breaks
+  silently the day someone turns it on. Fine with the proxy off (grey cloud), which exposes the home IP.
+- DNS-01 for `ceraghit.com` would need a `cloudflare` resolver in `/etc/dokploy/traefik/traefik.yml` with a
+  zone-scoped `CF_DNS_API_TOKEN` on the Traefik container: not set up.
+
+### real visitor address
+
+Traefik replaces any `x-forwarded-for` from a peer it does not trust with the peer's address (checked on the-keep with a
+whoami probe, 2026-12-01: a forged `1.2.3.4` was dropped). Behind the proxy that peer is a Cloudflare edge, so until
+Traefik trusts Cloudflare every visitor looks like a Cloudflare address: rate limits and the login lock are shared by
+everyone behind the same edge. Before the DNS flip, add Cloudflare's ranges (https://www.cloudflare.com/ips/) to
+`entryPoints.websecure.forwardedHeaders.trustedIPs` in `/etc/dokploy/traefik/traefik.yml` and restart Traefik (every
+homelab site blips for a few seconds), then set `PRODUCTION_TRUSTED_PROXY_HOPS=2`. Check with the forged-header probe
+in "rate limits".
+
+### cutover
+
+1. Settings above added; a **verify** run green; the read-only checks done on the verification hosts.
+2. Cloudflare: SSL/TLS Full (strict), origin certificate in Dokploy, `PRODUCTION_CERT=none`; Traefik trusts
+   Cloudflare's ranges, `PRODUCTION_TRUSTED_PROXY_HOPS=2`; `PRODUCTION_WEB_REDIRECT_HOSTS=www.ceraghit.com`. The four
+   records are DNS only with a 300 s TTL today, so resolvers drop the Vercel answers within 5 minutes of the change;
+   once proxied, Cloudflare answers with its own addresses and an IP change at home never reaches visitors' caches.
+3. Pause merges to `main`. Set `PROD_TARGET=dokploy`, then Actions, Deploy, Run workflow on `main` (verify **not**
+   ticked). The production apps leave the verification hosts and their basic auth and take `ceraghit.com`,
+   `www.ceraghit.com`, `dashboard.ceraghit.com`, `api.ceraghit.com`; the origin check must be green. Vercel still serves
+   the public names and gets no new deploys from now on.
+4. Check the origin before any visitor does, from outside the home network:
+   `curl -k --resolve api.ceraghit.com:443:<home ip> https://api.ceraghit.com/health` (and `/` on `ceraghit.com`).
+5. Cloudflare DNS, zone `ceraghit.com` (leave `cdn`, MX and the Resend SPF/DKIM records alone):
+
+   | name | today | set to | proxy |
+   | :-- | :-- | :-- | :-- |
+   | `ceraghit.com` (`@`) | `A 76.76.21.21` | `CNAME home.findmalek.engineer` (Cloudflare flattens it at the apex) | proxied |
+   | `www` | `CNAME cname.vercel-dns.com` | `CNAME home.findmalek.engineer` | proxied |
+   | `api` | `CNAME cname.vercel-dns.com` | `CNAME home.findmalek.engineer` | proxied |
+   | `dashboard` | `CNAME cname.vercel-dns.com` | `CNAME home.findmalek.engineer` | proxied |
+
+6. Watch for an hour: run `uptime.yml` by hand; `https://api.ceraghit.com/health` says `production`; a dashboard login
+   and a product photo upload (R2 CORS origins do not change); the forged-header probe; run one Trigger.dev task by hand
+   (`CERAGHIT_API_URL` stays `https://api.ceraghit.com`, no change) and check its `job_runs` row; OpenObserve shows
+   `ceraghit-*` traffic from the homelab. Resume merges: they now deploy to Dokploy.
+7. After a few quiet days: confirm each Vercel project's Git integration is still disconnected (Settings, Git;
+   `deploy.yml` stopped calling Vercel at step 3), then in a separate PR drop the Vercel job from `deploy.yml` and the
+   `VERCEL_*` secrets.
+8. Last, once nothing needs a fallback: copy anything still only in Vercel's env (compare with
+   `vercel env ls production`) to the password manager, then delete the three Vercel **projects**
+   `ceraghit-api|web|dashboard`. Not the team or account: the `findmalek.engineer` DNS zone, the DDNS behind
+   `home.findmalek.engineer` and Traefik's `vercel` resolver live there.
+
+### rollback
+
+- Before the DNS flip: unset `PROD_TARGET` (or set `vercel`). Nothing public changed.
+- A bad release on Dokploy: `ssh the-keep 'docker service rollback <service>'` (the swarm keeps the previous spec;
+  service names in the deploy log) or set the previous `prod-<sha>` image in Dokploy and Deploy; then revert on `main`.
+  Migrations are additive, so the older code runs on the newer schema.
+- The homelab itself is the problem: Cloudflare records back to `A 76.76.21.21` and `CNAME cname.vercel-dns.com`,
+  **DNS only** (Vercel terminates TLS itself), set `PROD_TARGET=vercel` and run Deploy so Vercel ships the current
+  `main`. This is why the Vercel projects are deleted last.
+- Data: unchanged, Neon point-in-time restore as in `docs/runbook.md`.
+
+## migrations
 
 Neon is migrated before the new code ships and a Vercel rollback keeps the new schema, so every migration must work with the
 previous release: additive only (new tables, nullable columns or columns with a default, indexes, `ADD VALUE`, backfills).
@@ -132,9 +283,9 @@ after a failed login). With the right count it is your real address and never `1
 if it is a Cloudflare or Traefik address it is too high. Direct api callers depend on this number; calls through the web and
 dashboard `/api` proxies carry the signed `x-ceraghit-client-ip` (`PROXY_SECRET`) and do not.
 
-At the production cutover (api moves from Vercel to Dokploy, web and dashboard stay on Vercel with their default hops 1):
-the proxies keep forwarding the signed header, so the api path with `PROXY_SECRET` is unaffected by hops, and only direct api
-callers (Trigger.dev crons, health checks) depend on it. Checklist in "cutover to Dokploy" in `docs/runbook.md`.
+At the production cutover all three apps move to Dokploy together; `PRODUCTION_TRUSTED_PROXY_HOPS` sets the api and the
+web and dashboard proxies to the same count (1 behind Traefik alone, 2 behind the Cloudflare proxy once Traefik trusts
+Cloudflare's addresses). See "real visitor address" in "production on Dokploy".
 
 Outside `APP_ENV=local` a spoofed `x-forwarded-for` therefore changes nothing. The daily cleanup also deletes counters older than a day. To unlock the owner right away:
 `delete from rate_limits where key like 'login:%'`. Optional on top: Vercel WAF rate limiting rules.
@@ -265,6 +416,7 @@ in `Access-Control-Allow-Origin` when a rule has several, which browsers refuse)
 Repo secrets (preview scope): `DOKPLOY_API_KEY`, `TURBO_TOKEN`, `PREVIEW_ADMIN_PASSWORD`, `PREVIEW_MAILPIT_AUTH` (`user:password` for the preview mail UI), `PREVIEW_S3_ACCESS_KEY_ID`,
 `PREVIEW_S3_SECRET_ACCESS_KEY`, optional `GHCR_READ_TOKEN`
 (classic PAT `read:packages`), `PROJECT_TOKEN` (classic PAT `project`, for `project.yml`).
+Production on Dokploy adds its own names: "settings to add" in "production on Dokploy".
 `production` environment variables: `PRODUCTION_WEB_HOST`,
 `PRODUCTION_API_HOST`, `PRODUCTION_DASHBOARD_HOST`, `ADMIN_EMAIL`, `TRIGGER_PROJECT_REF` (see "scheduled jobs"). `production` environment secrets: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID_API|WEB|DASHBOARD`, `CRON_SECRET`,
 `DATABASE_URL` (Neon, direct url for migrations), `ADMIN_PASSWORD`, `TRIGGER_ACCESS_TOKEN`.

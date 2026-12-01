@@ -49,8 +49,8 @@ jobs:
             TURBO_TEAM=${{ vars.TURBO_TEAM }}
           secrets: |
             turbo_token=${{ secrets.TURBO_TOKEN }}
-          cache-from: type=gha/${{ matrix.app }}
-          cache-to: type=gha/${{ matrix.app }},mode=max,ignore-error=true
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,scope=${{ matrix.app }},mode=max,ignore-error=true
       - name: Retry the build
         if: steps.build.outcome == 'failure'
         uses: docker/setup-buildx-action@v4
@@ -69,5 +69,5 @@ jobs:
             TURBO_TEAM=${{ vars.TURBO_TEAM }}
           secrets: |
             turbo_token=${{ secrets.TURBO_TOKEN }}
-          cache-from: type=gha/${{ matrix.app }}
-          cache-to: type=gha/${{ matrix.app }},mode=max,ignore-error=true
+          cache-from: type=gha,scope=${{ matrix.app }}
+          cache-to: type=gha,scope=${{ matrix.app }},mode=max,ignore-error=true

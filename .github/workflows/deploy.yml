@@ -1,7 +1,7 @@
-# Production: every merge to main migrates Neon, then ships api, web and dashboard to Vercel from this workflow
-# (`vercel build --prebuilt`, so Turborepo's remote cache applies and Vercel's own git previews stay off).
+# Production: every merge to main migrates Neon, then ships api, web and dashboard to Vercel (`vercel build --prebuilt`)
+# or, once the repository variable PROD_TARGET is `dokploy`, to the `ceraghit-production` project on the-keep.
 # Everything here runs in the `production` GitHub environment: its secrets exist nowhere else.
-# Skipped until vars.DEPLOY_ENABLED is "true", see docs/deploy.md.
+# Skipped until vars.DEPLOY_ENABLED is "true". Cutover runbook: "production on Dokploy" in docs/deploy.md.
 
 name: Deploy
 
@@ -9,9 +9,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      verify:
+        description: "Dokploy verification: deploy main to the production apps on prod*.<PREVIEW_DOMAIN> behind basic auth, Vercel untouched (refused once PROD_TARGET is dokploy)"
+        type: boolean
+        default: false
 
 concurrency:
-  group: deploy-production
+  # A queued verify run must not replace a queued merge deploy (GitHub keeps one pending run per group).
+  group: ${{ inputs.verify && 'deploy-production-verify' || 'deploy-production' }}
   cancel-in-progress: false
 
 permissions:
@@ -31,6 +37,11 @@ jobs:
     timeout-minutes: 10
     environment: production
     steps:
+      - name: Verify only runs before the cutover
+        if: inputs.verify && vars.PROD_TARGET == 'dokploy'
+        run: |
+          echo "::error::PROD_TARGET is dokploy: a verify run would move the live apps to the verification hosts"
+          exit 1
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -63,8 +74,61 @@ jobs:
           ADMIN_PASSWORD_ROTATE: ${{ vars.ADMIN_PASSWORD_ROTATE }}
         run: bun packages/db/src/admin-cli.ts
 
+  # Dokploy only: images built with the production build-time values (the bucket's public host for the photo optimiser,
+  # the browser GlitchTip DSN). The `:main` images keep them empty, which previews need. Runs while `migrate` does.
+  images:
+    if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && (inputs.verify || vars.PROD_TARGET == 'dokploy')
+    runs-on: [self-hosted, the-keep]
+    timeout-minutes: 40
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [api, web, dashboard]
+    steps:
+      - name: Verify only runs before the cutover
+        if: inputs.verify && vars.PROD_TARGET == 'dokploy'
+        run: |
+          echo "::error::PROD_TARGET is dokploy: a verify run would move the live apps to the verification hosts"
+          exit 1
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: apps/${{ matrix.app }}/Dockerfile
+          push: true
+          tags: ghcr.io/findmalek/ceraghit-${{ matrix.app }}:prod-${{ github.sha }}
+          # Public values only: they end up in the browser bundle of a public image.
+          build-args: |
+            TURBO_API=${{ vars.TURBO_API }}
+            TURBO_TEAM=${{ vars.TURBO_TEAM }}
+            S3_PUBLIC_URL=${{ vars.PRODUCTION_S3_PUBLIC_URL || 'https://cdn.ceraghit.com' }}
+            NEXT_PUBLIC_GLITCHTIP_DSN=${{ secrets.PRODUCTION_GLITCHTIP_DSN }}
+            NEXT_PUBLIC_GLITCHTIP_ENV=${{ secrets.PRODUCTION_GLITCHTIP_DSN != '' && 'production' || '' }}
+          secrets: |
+            turbo_token=${{ secrets.TURBO_TOKEN }}
+          cache-from: type=local,src=/opt/buildx-cache/prod-${{ matrix.app }}
+          cache-to: type=local,dest=/opt/buildx-cache/prod-${{ matrix.app }}-new,mode=max,ignore-error=true
+      - name: Promote build cache
+        run: |
+          APP="prod-${{ matrix.app }}"
+          if [ -d "/opt/buildx-cache/$APP-new" ]; then
+            rm -rf "/opt/buildx-cache/$APP"
+            mv "/opt/buildx-cache/$APP-new" "/opt/buildx-cache/$APP"
+          fi
+
   deploy:
     needs: migrate
+    if: vars.PROD_TARGET != 'dokploy' && !inputs.verify
     runs-on: [self-hosted, the-keep]
     timeout-minutes: 20
     environment:
@@ -106,8 +170,119 @@ jobs:
           vercel build --prod
           vercel deploy --prebuilt --prod
 
+  deploy-dokploy:
+    needs: [migrate, images]
+    if: inputs.verify || vars.PROD_TARGET == 'dokploy'
+    runs-on: [self-hosted, the-keep]
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: https://${{ inputs.verify && format('prod.{0}', vars.PREVIEW_DOMAIN) || vars.PRODUCTION_WEB_HOST }}
+    env:
+      VERIFY: ${{ inputs.verify && 'true' || 'false' }}
+      WEB_HOST: ${{ inputs.verify && format('prod.{0}', vars.PREVIEW_DOMAIN) || vars.PRODUCTION_WEB_HOST }}
+      API_HOST: ${{ inputs.verify && format('prod-api.{0}', vars.PREVIEW_DOMAIN) || vars.PRODUCTION_API_HOST }}
+      DASHBOARD_HOST: ${{ inputs.verify && format('prod-dashboard.{0}', vars.PREVIEW_DOMAIN) || vars.PRODUCTION_DASHBOARD_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+      # Production names only: preview and staging read OPENOBSERVE_*, GLITCHTIP_DSN and S3_ENDPOINT from repo-level
+      # settings, so nothing here falls back to them. Missing names fail the step before Dokploy is touched.
+      - name: Deploy to Dokploy
+        id: dokploy
+        env:
+          IMAGE_TAG: prod-${{ github.sha }}
+          DOKPLOY_URL: ${{ vars.DOKPLOY_PUBLIC_URL }}
+          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          PROD_TARGET: ${{ vars.PROD_TARGET }}
+          PRODUCTION_LIVE_WEB_HOST: ${{ vars.PRODUCTION_WEB_HOST }}
+          PRODUCTION_VERIFY: ${{ env.VERIFY }}
+          PRODUCTION_VERIFY_AUTH: ${{ secrets.PRODUCTION_VERIFY_AUTH }}
+          PRODUCTION_CERT: ${{ vars.PRODUCTION_CERT }}
+          PROD_WEB_HOST: ${{ env.WEB_HOST }}
+          PROD_API_HOST: ${{ env.API_HOST }}
+          PROD_DASHBOARD_HOST: ${{ env.DASHBOARD_HOST }}
+          PROD_WEB_REDIRECT_HOSTS: ${{ vars.PRODUCTION_WEB_REDIRECT_HOSTS }}
+          API_TRUSTED_PROXY_HOPS: ${{ vars.PRODUCTION_TRUSTED_PROXY_HOPS }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          S3_BUCKET: ${{ vars.PRODUCTION_S3_BUCKET || 'ceraghit-prod' }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_PUBLIC_URL: ${{ vars.PRODUCTION_S3_PUBLIC_URL || 'https://cdn.ceraghit.com' }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          EMAIL_FROM: ${{ vars.PRODUCTION_EMAIL_FROM }}
+          SECRETS_KEY: ${{ secrets.SECRETS_KEY }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          PROXY_SECRET: ${{ secrets.PROXY_SECRET }}
+          OPENOBSERVE_URL: ${{ vars.OPENOBSERVE_URL }}
+          OPENOBSERVE_ORG: ${{ vars.OPENOBSERVE_ORG }}
+          OPENOBSERVE_STREAM: ${{ vars.OPENOBSERVE_STREAM }}
+          OPENOBSERVE_USER: ${{ secrets.PRODUCTION_OPENOBSERVE_USER }}
+          OPENOBSERVE_PASSWORD: ${{ secrets.PRODUCTION_OPENOBSERVE_PASSWORD }}
+          GLITCHTIP_DSN: ${{ secrets.PRODUCTION_GLITCHTIP_DSN }}
+        run: node scripts/deploy/dokploy.mjs production
+      # Dokploy reports "done" once the service is updated; the swarm keeps the old container until the new one is healthy
+      # and rolls back if it never is. So check the running task's image, then ask the origin itself: before the DNS
+      # cutover the public names still reach Vercel.
+      - name: Each service runs the new image
+        env:
+          SERVICES: ${{ steps.dokploy.outputs.services }}
+        run: |
+          [ -n "$SERVICES" ] || { echo "::error::the deploy step reported no services"; exit 1; }
+          for entry in $SERVICES; do
+            label="${entry%%=*}"; rest="${entry#*=}"; svc="${rest%%=*}"; image="${rest#*=}"
+            for i in $(seq 1 36); do
+              state=$(docker service ps "$svc" --filter desired-state=running --format '{{.Image}} {{.CurrentState}}' | head -1)
+              case "$state" in "$image"*Running*) echo "$label: $state"; continue 2 ;; esac
+              sleep 5
+            done
+            echo "::error::$label ($svc) is not running $image: ${state:-no task}"
+            exit 1
+          done
+      - name: Origin answers
+        env:
+          AUTH: ${{ inputs.verify && secrets.PRODUCTION_VERIFY_AUTH || '' }}
+          # A Cloudflare origin certificate is only trusted by Cloudflare; the public check is uptime.yml.
+          INSECURE: ${{ vars.PRODUCTION_CERT == 'none' && '1' || '' }}
+          ALIASES: ${{ !inputs.verify && vars.PRODUCTION_WEB_REDIRECT_HOSTS || '' }}
+        run: |
+          # $1 host, $2 path, the rest goes to curl. Retried: a new host may still be getting its certificate.
+          origin() {
+            local host="$1" path="$2"; shift 2
+            for i in 1 2 3 4 5 6; do
+              curl -fsS --connect-to "$host:443:127.0.0.1:443" ${INSECURE:+-k} ${AUTH:+-u "$AUTH"} "$@" "https://$host$path" && return 0
+              sleep 10
+            done
+            return 1
+          }
+          out=$(origin "$API_HOST" /health) || { echo "::error::api health did not answer"; exit 1; }
+          echo "$out"
+          echo "$out" | grep -q '"env":"production"' || { echo "::error::api is not the production deploy"; exit 1; }
+          echo "$out" | grep -q '"db":true' || { echo "::error::api cannot reach Neon"; exit 1; }
+          echo "$out" | grep -q '"onlinePayments":true' && { echo "::error::production has no card gateway"; exit 1; }
+          origin "$WEB_HOST" / -o /dev/null -w "web %{http_code}\n"
+          origin "$DASHBOARD_HOST" /login -o /dev/null -w "dashboard %{http_code}\n"
+          for alias in ${ALIASES//,/ }; do
+            code=$(curl -sS --connect-to "$alias:443:127.0.0.1:443" ${INSECURE:+-k} -o /dev/null -w "%{http_code}" "https://$alias/")
+            echo "$alias $code"
+            case "$code" in 301|302|307|308) ;; *) echo "::error::$alias does not redirect"; exit 1 ;; esac
+          done
+      # The verification hosts hold production data: without the password they must answer 401, nothing else.
+      - name: Verification hosts refuse strangers
+        if: inputs.verify
+        run: |
+          for host in "$WEB_HOST" "$DASHBOARD_HOST" "$API_HOST"; do
+            code=$(curl -sS --connect-to "$host:443:127.0.0.1:443" -o /dev/null -w "%{http_code}" "https://$host/")
+            echo "$host $code"
+            [ "$code" = 401 ] || { echo "::error::$host answers $code without basic auth"; exit 1; }
+          done
+
   smoke:
-    needs: deploy
+    needs: [deploy, deploy-dokploy]
+    # Whichever target ran; on Dokploy before the DNS cutover these names still answer from Vercel.
+    if: ${{ !cancelled() && !inputs.verify && (needs.deploy.result == 'success' || needs.deploy-dokploy.result == 'success') }}
     runs-on: [self-hosted, the-keep]
     timeout-minutes: 5
     environment: production
