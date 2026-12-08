@@ -70,3 +70,10 @@ test("connect-src opens to the GlitchTip origin only when a DSN is set, and neve
   expect(fromEnv({ APP_ENV: "local", NEXT_PUBLIC_GLITCHTIP_DSN: dsn })).not.toContain("errors.example.com")
   expect(fromEnv({ APP_ENV: "production" })).not.toContain("errors.example.com")
 })
+
+test("connect-src opens to the Umami origin only when both Umami variables are set", () => {
+  const fromEnv = (env: Record<string, string>) => securityFromEnv("web", env).request["content-security-policy"]
+  const umami = "https://stats.example.com/"
+  expect(fromEnv({ UMAMI_URL: umami, UMAMI_WEBSITE_ID: "abc" })).toContain("https://stats.example.com")
+  expect(fromEnv({ UMAMI_URL: umami })).not.toContain("stats.example.com")
+})
