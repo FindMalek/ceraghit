@@ -3,6 +3,7 @@ import { cn } from "@workspace/ui/lib/utils"
 import type { Metadata, Viewport } from "next"
 import { headers } from "next/headers"
 import { notFound } from "next/navigation"
+import Script from "next/script"
 import { hasLocale, NextIntlClientProvider } from "next-intl"
 import { getMessages, getTranslations, setRequestLocale } from "next-intl/server"
 import type { ReactNode } from "react"
@@ -68,6 +69,8 @@ export default async function LocaleLayout({
   ])
   const texture = siteImages("texture", images, locale)[0]?.src
   const rtl = locale === "ar"
+  const umamiUrl = process.env.UMAMI_URL?.replace(/\/$/, "")
+  const umamiId = process.env.UMAMI_WEBSITE_ID
   return (
     <html lang={locale} dir={rtl ? "rtl" : "ltr"} className={cn(FONT_VARIABLES)} suppressHydrationWarning>
       <body
@@ -95,6 +98,9 @@ export default async function LocaleLayout({
             <MobileCartBar />
           </Providers>
         </NextIntlClientProvider>
+        {umamiUrl && umamiId ? (
+          <Script src={`${umamiUrl}/script.js`} data-website-id={umamiId} strategy="afterInteractive" nonce={nonce} />
+        ) : null}
       </body>
     </html>
   )
