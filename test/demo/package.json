@@ -10,7 +10,7 @@
     "check-types": "tsc --noEmit"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/bun": "catalog:",
     "@types/node": "catalog:",
     "@workspace/typescript-config": "workspace:*",
