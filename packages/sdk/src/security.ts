@@ -15,6 +15,8 @@ export interface CspOptions {
   webUrl?: string
   /** `NEXT_PUBLIC_GLITCHTIP_DSN`: the browser SDK posts errors to this origin. Left out, connect-src stays as before. */
   glitchtipDsn?: string
+  /** `UMAMI_URL`: the tracker posts page views to this origin. Its script loads through the nonce. */
+  umamiUrl?: string
 }
 
 export const YOUTUBE_EMBED_ORIGIN = "https://www.youtube-nocookie.com"
@@ -44,6 +46,7 @@ export function buildCsp(options: CspOptions): string {
   const uploadHost = originOf(options.s3Endpoint)
   const buckets = [...new Set([uploadHost, originOf(options.s3PublicUrl)].filter(Boolean))] as string[]
   const glitchtip = originOf(options.glitchtipDsn)
+  const umami = originOf(options.umamiUrl)
   const storefront = options.app === "dashboard" ? originOf(options.webUrl) : null
   const dashboard = app === "dashboard"
   const directives: Record<string, string[]> = {
@@ -73,6 +76,7 @@ export function buildCsp(options: CspOptions): string {
       ...(dashboard ? ["data:"] : []),
       ...(uploadHost ? [uploadHost] : []),
       ...(glitchtip ? [glitchtip] : []),
+      ...(umami ? [umami] : []),
       ...(dev ? ["ws:", "wss:"] : []),
     ],
     "frame-src": dashboard ? [YOUTUBE_EMBED_ORIGIN] : ["'none'"],
@@ -109,6 +113,7 @@ export function securityFromEnv(app: CspApp, env: Record<string, string | undefi
     webUrl: env.WEB_URL,
     // The client SDK never starts on APP_ENV=local, so the policy does not open a hole there either.
     glitchtipDsn: appEnv === "local" ? undefined : env.NEXT_PUBLIC_GLITCHTIP_DSN,
+    umamiUrl: env.UMAMI_WEBSITE_ID ? env.UMAMI_URL : undefined,
     reportOnly: env.CSP_REPORT_ONLY === "true",
   })
   const policy = Object.entries(response).find(([name]) => name.startsWith("Content-Security-Policy"))?.[1] ?? ""
