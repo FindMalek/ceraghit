@@ -26,6 +26,10 @@ overrides:
   "@opentelemetry/propagator-jaeger@<2.9.0": ">=2.9.0"
   # Reached through @opentelemetry/otlp-transformer; the 8.x advisories are patched in 8.4.1.
   "protobufjs@<8.4.1": ">=8.4.1"
+  # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f, reached through @vercel/functions > execa.
+  "cross-spawn@>=7.0.0 <7.1.1": ^7.1.1
+  # GHSA-cf2h-pxjq-68xw, reached through @sentry/node > @sentry/bundler-plugins > glob.
+  "minimatch@>=11.0.0 <11.0.7": ^11.0.7
 
 catalog:
   "@orpc/client": 1.15.7
