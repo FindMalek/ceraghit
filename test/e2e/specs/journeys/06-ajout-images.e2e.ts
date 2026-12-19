@@ -55,6 +55,7 @@ test("06 ajout images: from the library, upload a new one, reorder, choose the m
       mimeType: "image/webp",
       buffer: bytes,
     })
+    await dialog.getByRole("button", { name: "Envoyer la photo", exact: true }).click()
     await expect
       .poll(async () => (await dbQuery("select id from media where filename like $1", [`j06-${id}-4%`])).length)
       .toBe(1)

@@ -95,7 +95,7 @@ Every file sent to the bucket is a row in `uploads` (key, folder, bytes). The da
 
 - abandoned: an upload in an image folder (`media/`, `products/`, `categories/`, `locations/`) never confirmed as media is deleted 48 h after signing
 - unused: a confirmed library image nothing shows (no product, category or location, no `s3:` string, not pinned with `keep`) is marked `unused_since`, shown with a warning for its last 7 days and deleted 30 days after the mark; used again it is unmarked. Customer request photos follow the same 30 days
-- never touched: referenced or pinned files, bundled images, anything outside the image folders, keys in any `s3:` setting or registered in `STORAGE_REFERENCES` (`packages/orpc/src/lib/cleanup.ts`; other features that keep files in an image folder add their keys there)
+- never touched: referenced or pinned files, the original of a crop that is shown somewhere (`media.cropped_from_id`), bundled images, anything outside the image folders, keys in any `s3:` setting or registered in `STORAGE_REFERENCES` (`packages/orpc/src/lib/cleanup.ts`; other features that keep files in an image folder add their keys there)
 - at most 200 files per run; rows go first (usage re-counted under a row lock), the R2 object after the commit, a failed removal is logged and counted in `errors`
 
 Manual dry run, nothing is written or deleted (counts in the response and the `job_runs` row, keys in the api log):

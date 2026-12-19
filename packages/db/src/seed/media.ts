@@ -33,6 +33,12 @@ export const DEMO_UNUSED_MEDIA = {
   tags: ["atelier"],
 }
 
+/**
+ * A photo shown as a crop of another (`croppedFromId`), so the media panel's "Voir l'original" and "Rétablir
+ * l'original" have something to act on in the demo. Two shots of the same piece stand in for the crop and its original.
+ */
+export const DEMO_CROPPED_MEDIA = { crop: "/catalogue/0012-2.webp", original: "/catalogue/0012-1.webp" }
+
 /** Demo piece whose main photo is its second one, to show that the main photo comes first on the storefront. */
 export const DEMO_MAIN_SECOND_REF = "0011"
 

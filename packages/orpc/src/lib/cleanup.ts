@@ -1,6 +1,6 @@
 import { categories, customRequests, type Db, locations, media, productImages, settings, uploads } from "@workspace/db"
 import { and, eq, inArray, isNotNull, lte, sql } from "drizzle-orm"
-import { MEDIA_REFERENCES, usageCountSql } from "./media"
+import { cropInUseSql, MEDIA_REFERENCES, usageCountSql } from "./media"
 import { recordUploadsDeleted } from "./metrics"
 import type { Storage } from "./storage"
 
@@ -99,8 +99,8 @@ async function dropRows(tx: Tx, c: Candidate, cutoffs: { abandoned: Date; unused
   }
   const [row] = await tx.select().from(media).where(eq(media.id, c.mediaId)).for("update")
   if (!row || row.source !== "bucket" || row.keep || row.key !== c.key) return false
-  const [used] = await tx.select({ n: usageCountSql() }).from(media).where(eq(media.id, row.id))
-  if ((used?.n ?? 0) > 0) return false
+  const [used] = await tx.select({ n: usageCountSql(), crop: cropInUseSql() }).from(media).where(eq(media.id, row.id))
+  if ((used?.n ?? 0) > 0 || used?.crop) return false
   if (c.reason === "abandoned" ? row.confirmedAt !== null : !row.confirmedAt || !row.unusedSince) return false
   if (c.reason === "unused" && row.unusedSince! > cutoffs.unused) return false
   try {
@@ -115,7 +115,8 @@ async function dropRows(tx: Tx, c: Candidate, cutoffs: { abandoned: Date; unused
 /**
  * Two tiers. Abandoned: an upload in an image folder that was never confirmed as media, gone after `abandonedHours`.
  * Unused: a library image nothing shows is marked, then deleted `unusedDays` after the mark (customer request photos
- * follow the same clock). Pinned, bundled, referenced and non-image-folder files are never deleted. Rows go in a
+ * follow the same clock). Pinned, bundled, referenced and non-image-folder files are never deleted, nor an original
+ * while one of its crops is shown (restoring it must keep working). Rows go in a
  * transaction per file that re-counts usage; the bucket object is removed only after it commits, and a failed removal
  * is logged and counted, the file is then an orphan that no row points to.
  */
@@ -173,6 +174,7 @@ export async function cleanupUploads(db: Db, storage: Storage, opts: CleanupOpti
       keep: media.keep,
       unusedSince: media.unusedSince,
       usage: usageCountSql(),
+      cropUsed: cropInUseSql(),
     })
     .from(media)
     .innerJoin(uploads, eq(uploads.key, media.key))
@@ -198,7 +200,7 @@ export async function cleanupUploads(db: Db, storage: Storage, opts: CleanupOpti
       bytes: r.bytes,
       mediaId: r.id as string | null,
       unusedSince: r.unusedSince,
-      free: !r.keep && r.usage === 0 && !guarded.has(r.key),
+      free: !r.keep && r.usage === 0 && !r.cropUsed && !guarded.has(r.key),
     })),
     ...requestPhotos.map((r) => ({
       key: r.key,

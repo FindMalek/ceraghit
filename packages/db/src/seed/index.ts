@@ -1,5 +1,5 @@
 import { DEFAULT_SHIPPING_RATES } from "@workspace/sdk"
-import { and, count, eq, inArray } from "drizzle-orm"
+import { and, count, eq, inArray, isNull, sql } from "drizzle-orm"
 import type { Db } from "../index"
 import { withSeedLock } from "../migrate"
 import { hashPassword } from "../password"
@@ -22,7 +22,14 @@ import {
   shopProfile,
 } from "../schema"
 import { CATALOGUE, CATEGORIES } from "./catalogue"
-import { DEMO_MAIN_SECOND_REF, DEMO_MEDIA_BY_REF, DEMO_UNUSED_MEDIA, ensureSiteImages, syncBundledMedia } from "./media"
+import {
+  DEMO_CROPPED_MEDIA,
+  DEMO_MAIN_SECOND_REF,
+  DEMO_MEDIA_BY_REF,
+  DEMO_UNUSED_MEDIA,
+  ensureSiteImages,
+  syncBundledMedia,
+} from "./media"
 import {
   buildDemoProfile,
   buildScenario,
@@ -76,6 +83,14 @@ export async function seed(db: Db, opts: SeedOptions): Promise<{ admin: boolean;
   })
 }
 
+/** The demo crop remembers its original, so "Voir l'original" has something to show. Idempotent. */
+async function linkDemoCrop(db: Db): Promise<void> {
+  await db
+    .update(media)
+    .set({ croppedFromId: sql`(select id from ${media} where key = ${DEMO_CROPPED_MEDIA.original})` })
+    .where(and(eq(media.key, DEMO_CROPPED_MEDIA.crop), isNull(media.croppedFromId)))
+}
+
 async function seedRows(db: Db, opts: SeedOptions): Promise<{ admin: boolean; catalog: boolean; demo: boolean }> {
   if (opts.demo && process.env.APP_ENV === "production")
     throw new Error("the demo seed is refused when APP_ENV=production")
@@ -93,6 +108,8 @@ async function seedRows(db: Db, opts: SeedOptions): Promise<{ admin: boolean; ca
   }
   await syncBundledMedia(db)
   await ensureSiteImages(db, { demo: opts.demo })
+  // Before the populated check: a demo database seeded before crops existed (staging) gets the example too.
+  if (opts.demo) await linkDemoCrop(db)
   if (!opts.catalog && !opts.demo) return done
 
   const [existing] = await db.select({ n: count() }).from(categories)

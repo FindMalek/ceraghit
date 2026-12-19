@@ -1,7 +1,7 @@
 "use client"
 
 import { ORPCError } from "@orpc/client"
-import { XIcon } from "@phosphor-icons/react"
+import { CropIcon, XIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { browserClient, orpc } from "@workspace/orpc/react"
 import { imageSrc } from "@workspace/sdk"
@@ -19,15 +19,40 @@ import Link from "next/link"
 import { useEffect, useState } from "react"
 import { useAppConfig } from "@/components/app-config"
 import { ConfirmDialog } from "@/components/confirm-dialog"
+import { type CropAction, type CroppedResult, ImageCropper } from "@/components/image-cropper"
 import { LocalizedField } from "@/components/localized-field"
 import { ErrorState } from "@/components/query-state"
 import { errorMessage } from "@/lib/errors"
 import { fromLocalizedDraft, type LocalizedDraft, toLocalizedDraft } from "@/lib/localized"
 import { addTag, formatBytes, formatDay } from "@/lib/media-query"
+import { uploadMedia } from "@/lib/upload-media"
 
 const IN_USE = "Cette photo est encore utilisée. Retirez-la d'abord des pages qui l'affichent."
 
-function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
+/** What the last crop or restore did, with the way back when it changed pages. */
+interface Notice {
+  /** Shown only on this photo, so it never lingers on the next one opened from the grid. */
+  forId: string
+  text: string
+  undo?: { from: string; to: string }
+}
+
+const pagesText = (n: number) => `${n} ${n > 1 ? "pages" : "page"}`
+
+function DetailBody({
+  id,
+  onClose,
+  onOpen,
+  notice,
+  setNotice,
+}: {
+  id: string
+  onClose: () => void
+  /** `from` is the photo the panel showed: a late result never reopens a panel the owner closed or changed. */
+  onOpen: (id: string, from?: string) => void
+  notice: Notice | null
+  setNotice: (notice: Notice | null) => void
+}) {
   const { webUrl } = useAppConfig()
   const queryClient = useQueryClient()
   const detail = useQuery(orpc.admin.media.get.queryOptions({ input: { id } }))
@@ -38,6 +63,7 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
   const [tagText, setTagText] = useState("")
   const [keep, setKeep] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  const [cropping, setCropping] = useState(false)
 
   useEffect(() => {
     if (!media) return
@@ -56,6 +82,14 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
         ...(withDetail ? [orpc.admin.media.get] : []),
       ].map((p) => queryClient.invalidateQueries({ queryKey: p.key() })),
     )
+  // A replace moves the photo on products, categories, locations and site slots. Their cached copies are dropped,
+  // not only marked stale: a form seeds its draft once, from whatever the cache holds when it opens.
+  const refreshOwners = async () => {
+    for (const p of [orpc.admin.products, orpc.admin.categories, orpc.admin.locations, orpc.admin.site]) {
+      queryClient.removeQueries({ queryKey: p.key(), type: "inactive" })
+      await queryClient.invalidateQueries({ queryKey: p.key() })
+    }
+  }
   const save = useMutation({
     mutationFn: () =>
       browserClient.admin.media.update({ id, filename, alt: fromLocalizedDraft(alt, true), tags, keep }),
@@ -73,9 +107,47 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
       showError(error instanceof ORPCError && error.code === "CONFLICT" ? IN_USE : errorMessage(error)),
   })
 
+  const swap = useMutation({
+    mutationFn: ({ from, to }: { from: string; to: string }) => browserClient.admin.media.replace({ id: from, by: to }),
+    onError: (error) => showError(errorMessage(error)),
+  })
+  const restore = async (from: string, to: string, text: string, undo?: Notice["undo"]) => {
+    const { byWasUsed } = await swap.mutateAsync({ from, to })
+    await Promise.all([refresh(), refreshOwners()])
+    setNotice({ forId: to, text, undo: byWasUsed ? undefined : undo })
+    onOpen(to, id)
+  }
+  const finishCrop = async ({ file, fromMediaId }: CroppedResult, action: string) => {
+    const made = await uploadMedia(file, () => {}, { croppedFromId: fromMediaId ?? id })
+    const used = detail.data?.usageCount ?? 0
+    const moved =
+      action === "replace" && made.id !== id ? await browserClient.admin.media.replace({ id, by: made.id }) : null
+    await Promise.all([refresh(), moved ? refreshOwners() : null])
+    setCropping(false)
+    setNotice(
+      action === "replace"
+        ? {
+            forId: made.id,
+            text: `Photo recadrée et remplacée sur ${pagesText(used)}.`,
+            // Only an exact way back: none when the crop was already shown somewhere, or is this very photo.
+            undo: moved && !moved.byWasUsed ? { from: made.id, to: id } : undefined,
+          }
+        : { forId: made.id, text: "La photo recadrée est ajoutée à la médiathèque. L'originale n'a pas changé." },
+    )
+    onOpen(made.id, id)
+  }
+
   if (detail.isError) return <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
   if (!media) return <Spinner className="m-6" />
   const bundled = media.source === "bundled"
+  const original = media.croppedFrom
+  const cropActions: CropAction[] =
+    media.usageCount > 0
+      ? [
+          { id: "copy", label: "Enregistrer une copie", variant: "outline" },
+          { id: "replace", label: `Remplacer partout (${pagesText(media.usageCount)})` },
+        ]
+      : [{ id: "copy", label: "Enregistrer" }]
   const addTags = (raw: string) => {
     setTags((current) => raw.split(",").reduce(addTag, current))
     setTagText("")
@@ -88,6 +160,50 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
         alt={media.alt?.fr ?? ""}
         className="max-h-72 w-full border object-contain"
       />
+      {notice?.forId === id && (
+        <div role="status" className="frame flex flex-wrap items-center justify-between gap-2 bg-card/60 p-3 text-sm">
+          <span>{notice.text}</span>
+          {notice.undo && (
+            <Button
+              variant="outline"
+              className="h-11"
+              disabled={swap.isPending}
+              onClick={() => {
+                const back = notice.undo
+                if (back) void restore(back.from, back.to, "Recadrage annulé : la photo d'avant est revenue.")
+              }}
+            >
+              Annuler
+            </Button>
+          )}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" className="h-11" onClick={() => setCropping(true)}>
+          <CropIcon />
+          Recadrer
+        </Button>
+        {original && media.usageCount > 0 && (
+          <Button
+            variant="ghost"
+            className="h-11"
+            disabled={swap.isPending}
+            onClick={() =>
+              void restore(id, original.id, `Photo d'origine remise sur ${pagesText(media.usageCount)}.`, {
+                from: original.id,
+                to: id,
+              })
+            }
+          >
+            Rétablir l'original
+          </Button>
+        )}
+        {original && (
+          <Button variant="ghost" className="h-11" onClick={() => onOpen(original.id)}>
+            Voir l'original
+          </Button>
+        )}
+      </div>
       <Field>
         <FieldLabel htmlFor="media-filename">Nom du fichier</FieldLabel>
         <Input id="media-filename" className="h-11" value={filename} onChange={(e) => setFilename(e.target.value)} />
@@ -210,15 +326,39 @@ function DetailBody({ id, onClose }: { id: string; onClose: () => void }) {
         destructive
         onConfirm={() => remove.mutate()}
       />
+      <ImageCropper
+        source={cropping ? { kind: "media", id } : null}
+        actions={cropActions}
+        onCancel={() => setCropping(false)}
+        onDone={finishCrop}
+      />
     </div>
   )
 }
 
 /** Side sheet on desktop, bottom drawer on a phone. */
-export function MediaDetail({ id, onClose }: { id: string | null; onClose: () => void }) {
+export function MediaDetail({
+  id,
+  onClose,
+  onOpen,
+}: {
+  id: string | null
+  onClose: () => void
+  /** Shows another photo in the same panel (the crop just made, or the original). */
+  /** `from` is the photo the panel showed: a late result never reopens a panel the owner closed or changed. */
+  onOpen: (id: string, from?: string) => void
+}) {
   const mobile = useIsMobile()
   const open = id !== null
-  const change = (next: boolean) => !next && onClose()
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const close = () => {
+    setNotice(null)
+    onClose()
+  }
+  const change = (next: boolean) => !next && close()
+  const body = id && (
+    <DetailBody key={id} id={id} onClose={close} onOpen={onOpen} notice={notice} setNotice={setNotice} />
+  )
   const title = "Détail de la photo"
   if (mobile) {
     return (
@@ -230,7 +370,7 @@ export function MediaDetail({ id, onClose }: { id: string | null; onClose: () =>
               Modifier le nom, le texte alternatif et les mots-clés
             </DrawerDescription>
           </DrawerHeader>
-          {id && <DetailBody id={id} onClose={onClose} />}
+          {body}
         </DrawerContent>
       </Drawer>
     )
@@ -242,7 +382,7 @@ export function MediaDetail({ id, onClose }: { id: string | null; onClose: () =>
           <SheetTitle>{title}</SheetTitle>
           <SheetDescription className="sr-only">Modifier le nom, le texte alternatif et les mots-clés</SheetDescription>
         </SheetHeader>
-        {id && <DetailBody id={id} onClose={onClose} />}
+        {body}
       </SheetContent>
     </Sheet>
   )

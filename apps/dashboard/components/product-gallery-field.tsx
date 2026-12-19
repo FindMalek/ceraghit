@@ -38,12 +38,28 @@ import {
 } from "@workspace/ui/components/dropdown-menu"
 import { useState } from "react"
 import { useAppConfig } from "@/components/app-config"
+import { type CroppedResult, ImageCropper } from "@/components/image-cropper"
 import { LocalizedField } from "@/components/localized-field"
 import { MediaPicker } from "@/components/media-picker"
 import { MediaUploadZone } from "@/components/media-upload-zone"
 import { StorageUsage, useStorageUsage } from "@/components/storage-usage"
-import { addImages, GALLERY_MAX, type GalleryItem, moveImage, removeImage, replaceImage, setMain } from "@/lib/gallery"
+import type { CropShape } from "@/lib/crop-image"
+import {
+  addImages,
+  cropImage,
+  GALLERY_MAX,
+  type GalleryItem,
+  moveImage,
+  removeImage,
+  replaceImage,
+  setMain,
+} from "@/lib/gallery"
 import { fromLocalizedDraft, type LocalizedDraft, toLocalizedDraft } from "@/lib/localized"
+import { useUploadCrop } from "@/lib/upload-media"
+
+/** Shop cards and the product page show every photo square. */
+const PRODUCT_SHAPE: CropShape = { ratio: 1, label: "Carré, comme sur la boutique" }
+const DUPLICATE = "Cette photo recadrée est déjà dans la galerie."
 
 const INSTRUCTIONS =
   "Appuyez sur espace pour saisir la photo, les flèches pour la déplacer, espace pour la déposer, Échap pour annuler."
@@ -55,6 +71,7 @@ function Tile({
   onMove,
   onMain,
   onReplace,
+  onCrop,
   onAlt,
   onRemove,
 }: {
@@ -64,6 +81,7 @@ function Tile({
   onMove: (to: number) => void
   onMain: () => void
   onReplace: () => void
+  onCrop: () => void
   onAlt: () => void
   onRemove: () => void
 }) {
@@ -126,6 +144,9 @@ function Tile({
             <DotsThreeIcon />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem className="min-h-11" onClick={onCrop}>
+              Recadrer…
+            </DropdownMenuItem>
             <DropdownMenuItem className="min-h-11" onClick={onReplace}>
               Remplacer…
             </DropdownMenuItem>
@@ -194,10 +215,22 @@ export function ProductGalleryField({
   value: GalleryItem[]
   onChange: (value: GalleryItem[]) => void
 }) {
+  const uploadCrop = useUploadCrop()
   const [picker, setPicker] = useState<"add" | number | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
   const storage = useStorageUsage()
   const [altIndex, setAltIndex] = useState<number | null>(null)
+  const [cropIndex, setCropIndex] = useState<number | null>(null)
+  const cropping = cropIndex !== null ? value[cropIndex] : undefined
+  const finishCrop = async ({ file, fromMediaId }: CroppedResult) => {
+    if (cropIndex === null) return
+    const made = await uploadCrop(file, fromMediaId)
+    const next = cropImage(value, cropIndex, made)
+    if (next === value && value[cropIndex]?.mediaId !== made.id) throw new Error(DUPLICATE)
+    onChange(next)
+    setStatus(`Photo ${cropIndex + 1} recadrée. Enregistrez le produit pour garder le changement.`)
+    setCropIndex(null)
+  }
   const [status, setStatus] = useState("")
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -251,6 +284,7 @@ export function ProductGalleryField({
                     setStatus(`Photo ${index + 1} choisie comme photo principale.`)
                   }}
                   onReplace={() => setPicker(index)}
+                  onCrop={() => setCropIndex(index)}
                   onAlt={() => setAltIndex(index)}
                   onRemove={() => {
                     onChange(removeImage(value, index))
@@ -291,6 +325,7 @@ export function ProductGalleryField({
           onOpenChange={(open) => !open && setPicker(null)}
           multiple={picker === "add"}
           max={picker === "add" ? GALLERY_MAX - value.length : undefined}
+          shape={PRODUCT_SHAPE}
           selectedIds={[]}
           onSelect={(picked: Media[]) => {
             if (picker === "add") onChange(addImages(value, picked))
@@ -306,6 +341,7 @@ export function ProductGalleryField({
               <DialogDescription>Les photos sont ajoutées à la médiathèque puis à ce produit.</DialogDescription>
             </DialogHeader>
             <MediaUploadZone
+              shape={PRODUCT_SHAPE}
               onUploaded={(picked) => {
                 if (picked.length) onChange(addImages(value, picked))
                 if (value.length + picked.length >= GALLERY_MAX) setUploadOpen(false)
@@ -319,6 +355,12 @@ export function ProductGalleryField({
           </DialogContent>
         </Dialog>
       )}
+      <ImageCropper
+        source={cropping ? { kind: "media", id: cropping.mediaId } : null}
+        shape={PRODUCT_SHAPE}
+        onCancel={() => setCropIndex(null)}
+        onDone={finishCrop}
+      />
       {altIndex !== null && value[altIndex] && (
         <AltDialog
           key={value[altIndex].mediaId}

@@ -3,6 +3,7 @@ import {
   mediaDetailSchema,
   mediaListQuerySchema,
   mediaListSchema,
+  mediaReplaceSchema,
   mediaSchema,
   mediaSignResultSchema,
   mediaSignSchema,
@@ -15,18 +16,21 @@ import {
   getMediaDetail,
   listMedia,
   mediaTags,
+  readMediaFile,
   removeMedia,
+  replaceMedia,
   signMedia,
   updateMedia,
 } from "../../lib/media"
 import { enforceLimit } from "../../lib/rate-limit"
-import { adminProcedure } from "../../procedures"
+import { adminProcedure, mediaFkGuard } from "../../procedures"
 
 const TAG = ["admin"]
 const NO_STORAGE = "Image storage is not configured here."
 
 export const mediaRouter = {
   sign: adminProcedure
+    .use(mediaFkGuard)
     .route({
       method: "POST",
       path: "/admin/media/sign",
@@ -72,6 +76,37 @@ export const mediaRouter = {
     .input(z.object({ id: z.string().uuid() }))
     .output(mediaDetailSchema)
     .handler(({ context, input }) => getMediaDetail(context.db, input.id)),
+
+  file: adminProcedure
+    .route({
+      method: "GET",
+      path: "/admin/media/{id}/file",
+      summary: "The image bytes, to crop it in the browser",
+      tags: TAG,
+    })
+    .input(z.object({ id: z.string().uuid() }))
+    .output(z.instanceof(File))
+    .handler(({ context, input }) =>
+      readMediaFile(
+        context.db,
+        { storage: context.storage, http: context.http, webUrl: context.config.webUrl },
+        input.id,
+      ),
+    ),
+
+  replace: adminProcedure
+    .route({
+      method: "POST",
+      path: "/admin/media/{id}/replace",
+      summary: "Show another image everywhere this one is used",
+      tags: TAG,
+    })
+    .input(mediaReplaceSchema)
+    .output(z.object({ replaced: z.number().int(), byWasUsed: z.boolean() }))
+    .handler(async ({ context, input }) => {
+      await enforceLimit(context, "mediaReplace", "too_many_uploads", "Too many changes, try again in a few minutes.")
+      return replaceMedia(context.db, input.id, input.by, context.now())
+    }),
 
   update: adminProcedure
     .route({ method: "PATCH", path: "/admin/media/{id}", summary: "Rename, describe, tag or pin an image", tags: TAG })

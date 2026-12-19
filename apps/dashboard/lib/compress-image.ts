@@ -14,7 +14,7 @@ export function assertMediaSize(width: number, height: number): void {
 }
 
 /** The browser's own WebP encoder when it has one, the wasm one (Safari) otherwise, loaded only on that path. */
-async function encodeWebp(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D): Promise<Blob | null> {
+export async function encodeWebp(canvas: HTMLCanvasElement, context: CanvasRenderingContext2D): Promise<Blob | null> {
   const native = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", QUALITY))
   if (native?.type === "image/webp") return native
   const { default: encode } = await import("@jsquash/webp/encode")

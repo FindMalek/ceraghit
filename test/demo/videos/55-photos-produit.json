@@ -213,6 +213,22 @@
       "action": "click",
       "target": {
         "role": "button",
+        "name": "Envoyer la photo"
+      },
+      "caption_fr": "Ou envoyez de nouvelles photos."
+    },
+    {
+      "action": "hover",
+      "target": {
+        "text": "Ajoutée",
+        "exact": true
+      },
+      "caption_fr": "Ou envoyez de nouvelles photos."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
         "name": "Fermer"
       },
       "caption_fr": "Elles s'ajoutent à la médiathèque et au produit."
