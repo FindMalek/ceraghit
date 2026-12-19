@@ -48,17 +48,20 @@ export function usageCountSql() {
 
 /** True when a crop of the picture is shown somewhere, for a query on `media`: cleanup keeps such an original. */
 export function cropInUseSql() {
-  // Inside the subquery `media` is aliased, so ${media.id} still names the outer row.
+  // The outer row is written out as "media"."id": in a one-table select drizzle prints ${media.id} as a bare "id",
+  // which inside this subquery would name the crop itself. Callers query `media` without an alias.
   const uses = MEDIA_REFERENCES.map((r) => sql`exists (select 1 from ${r.table} where ${r.column} = crop.id)`)
-  return sql<boolean>`exists (select 1 from ${media} crop where crop.cropped_from_id = ${media.id} and (${sql.join(uses, sql` or `)}))`
+  return sql<boolean>`exists (select 1 from "media" crop where crop.cropped_from_id = "media"."id" and (${sql.join(uses, sql` or `)}))`
 }
 
 const DAY = 86_400_000
+const MAX_TAGS = 12
 const UNUSED_GRACE_DAYS = 30
 
 type MediaRow = typeof media.$inferSelect
 
-function toMedia(m: MediaRow, usageCount: number): Media {
+/** `cropInUse`: a crop of this photo is shown somewhere, so cleanup keeps it and no deletion date applies. */
+function toMedia(m: MediaRow, usageCount: number, cropInUse: boolean): Media {
   return {
     id: m.id,
     key: m.key,
@@ -76,7 +79,9 @@ function toMedia(m: MediaRow, usageCount: number): Media {
     usageCount,
     unusedSince: m.unusedSince?.toISOString() ?? null,
     deletesAt:
-      m.unusedSince && !m.keep ? new Date(m.unusedSince.getTime() + UNUSED_GRACE_DAYS * DAY).toISOString() : null,
+      m.unusedSince && !m.keep && !cropInUse
+        ? new Date(m.unusedSince.getTime() + UNUSED_GRACE_DAYS * DAY).toISOString()
+        : null,
     croppedFromId: m.croppedFromId,
     createdAt: m.createdAt.toISOString(),
   }
@@ -84,10 +89,10 @@ function toMedia(m: MediaRow, usageCount: number): Media {
 
 export async function getMedia(db: Db, id: string): Promise<Media | null> {
   const [row] = await db
-    .select({ row: getTableColumns(media), usage: usageCountSql() })
+    .select({ row: getTableColumns(media), usage: usageCountSql(), cropInUse: cropInUseSql() })
     .from(media)
     .where(eq(media.id, id))
-  return row ? toMedia(row.row, row.usage) : null
+  return row ? toMedia(row.row, row.usage, row.cropInUse) : null
 }
 
 type MediaListQuery = z.output<typeof mediaListQuerySchema>
@@ -129,7 +134,7 @@ export async function listMedia(db: Db, query: MediaListQuery) {
 
   const [rows, [count]] = await Promise.all([
     db
-      .select({ row: getTableColumns(media), usage })
+      .select({ row: getTableColumns(media), usage, cropInUse: cropInUseSql() })
       .from(media)
       .where(where)
       .orderBy(...order, asc(media.id))
@@ -140,7 +145,7 @@ export async function listMedia(db: Db, query: MediaListQuery) {
   const total = count?.n ?? 0
   const next = query.offset + rows.length
   return {
-    items: rows.map((r) => toMedia(r.row, r.usage)),
+    items: rows.map((r) => toMedia(r.row, r.usage, r.cropInUse)),
     total,
     nextOffset: next < total ? next : null,
   }
@@ -225,6 +230,7 @@ export async function updateMedia(db: Db, input: MediaUpdate): Promise<Media> {
 }
 
 const IN_USE = "This image is still in use."
+const CROP_IN_USE = "A crop of this image is in use. Delete or replace the crop first."
 
 /** Deletes an unused bucket image: the object goes after the rows are committed. */
 export async function removeMedia(db: Db, storage: Storage | null, id: string): Promise<void> {
@@ -233,8 +239,13 @@ export async function removeMedia(db: Db, storage: Storage | null, id: string): 
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Media not found." })
     if (row.source !== "bucket")
       throw new ORPCError("BAD_REQUEST", { message: "This image ships with the site and cannot be deleted." })
-    const [used] = await tx.select({ n: usageCountSql() }).from(media).where(eq(media.id, id))
+    const [used] = await tx
+      .select({ n: usageCountSql(), cropInUse: cropInUseSql() })
+      .from(media)
+      .where(eq(media.id, id))
     if ((used?.n ?? 0) > 0) throw new ORPCError("CONFLICT", { message: IN_USE })
+    // Deleting it would cut the shown crop from its original: no more "Rétablir l'original".
+    if (used?.cropInUse) throw new ORPCError("CONFLICT", { message: CROP_IN_USE })
     try {
       await tx.delete(media).where(eq(media.id, id))
     } catch {
@@ -319,7 +330,8 @@ export async function signMedia(
       width: input.width,
       height: input.height,
       hash: input.hash,
-      tags: lineage ? [...new Set([...lineage.tags, ...input.tags])].sort() : input.tags,
+      // The original's tags first, then new ones, within the 12 the edit form accepts.
+      tags: lineage ? [...new Set([...lineage.tags, ...input.tags])].slice(0, MAX_TAGS).sort() : input.tags,
       alt: lineage?.alt ?? null,
       croppedFromId: lineage?.croppedFromId ?? null,
     })

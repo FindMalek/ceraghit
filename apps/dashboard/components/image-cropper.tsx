@@ -189,7 +189,14 @@ function Editor({
             Glissez la photo pour la placer, pincez ou utilisez le zoom.
           </DialogDescription>
         </div>
-        <Button variant="ghost" size="icon" className="size-11" aria-label="Fermer sans recadrer" onClick={onCancel}>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-11"
+          aria-label="Fermer sans recadrer"
+          disabled={Boolean(busy)}
+          onClick={onCancel}
+        >
           <XIcon />
         </Button>
       </div>
@@ -276,7 +283,7 @@ function Editor({
             min={1}
             max={MAX_ZOOM}
             step={0.01}
-            value={zoom}
+            value={[zoom]}
             disabled={!bitmap}
             onValueChange={(value) => setZoom(Array.isArray(value) ? (value[0] ?? 1) : value)}
           />

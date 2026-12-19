@@ -218,6 +218,14 @@
       "caption_fr": "Ou envoyez de nouvelles photos."
     },
     {
+      "action": "hover",
+      "target": {
+        "text": "Ajoutée",
+        "exact": true
+      },
+      "caption_fr": "Ou envoyez de nouvelles photos."
+    },
+    {
       "action": "click",
       "target": {
         "role": "button",

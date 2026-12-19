@@ -24,6 +24,10 @@ const KNOWN: [RegExp, (match: RegExpMatchArray) => string][] = [
     /^This image is still in use\.?$/,
     () => "Cette image est encore utilisée. Retirez-la d'abord des pages qui l'affichent.",
   ],
+  [
+    /^A crop of this image is in use/,
+    () => "Un recadrage de cette photo est affiché sur le site. Supprimez ou remplacez d'abord le recadrage.",
+  ],
   [/^This image ships with the site/, () => "Cette image fait partie du site et ne peut pas être supprimée."],
   [/^This slot needs at least one visible image\.?$/, () => "Cet emplacement doit garder au moins une image visible."],
   [/^Too many images for this slot\.?$/, () => "Trop d'images pour cet emplacement."],

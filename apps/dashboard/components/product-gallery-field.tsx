@@ -55,7 +55,7 @@ import {
   setMain,
 } from "@/lib/gallery"
 import { fromLocalizedDraft, type LocalizedDraft, toLocalizedDraft } from "@/lib/localized"
-import { uploadCrop } from "@/lib/upload-media"
+import { useUploadCrop } from "@/lib/upload-media"
 
 /** Shop cards and the product page show every photo square. */
 const PRODUCT_SHAPE: CropShape = { ratio: 1, label: "Carré, comme sur la boutique" }
@@ -215,6 +215,7 @@ export function ProductGalleryField({
   value: GalleryItem[]
   onChange: (value: GalleryItem[]) => void
 }) {
+  const uploadCrop = useUploadCrop()
   const [picker, setPicker] = useState<"add" | number | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
   const storage = useStorageUsage()

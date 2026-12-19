@@ -4,7 +4,7 @@ import { runMigrations } from "@workspace/db/migrate"
 import { seed } from "@workspace/db/seed"
 import { and, eq, inArray, isNull, like, sql } from "drizzle-orm"
 import { BUNDLED_MEDIA } from "../src/seed/bundled-media"
-import { syncBundledMedia } from "../src/seed/media"
+import { DEMO_CROPPED_MEDIA, syncBundledMedia } from "../src/seed/media"
 
 const url = process.env.DATABASE_URL
 
@@ -17,6 +17,16 @@ describe.skipIf(!url)("bundled media sync", () => {
     await seed(db, { catalog: true })
   })
   afterAll(() => db.close())
+
+  test("a demo seed on a database filled before crops existed links the demo crop to its original", async () => {
+    await db.update(media).set({ croppedFromId: null }).where(eq(media.key, DEMO_CROPPED_MEDIA.crop))
+
+    await seed(db, { demo: true })
+
+    const [crop] = await db.select().from(media).where(eq(media.key, DEMO_CROPPED_MEDIA.crop))
+    const [original] = await db.select().from(media).where(eq(media.key, DEMO_CROPPED_MEDIA.original))
+    expect(crop?.croppedFromId).toBe(original!.id)
+  })
 
   test("links every catalogue photo, fills missing metadata and leaves owner edits alone", async () => {
     await db

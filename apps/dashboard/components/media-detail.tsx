@@ -48,7 +48,8 @@ function DetailBody({
 }: {
   id: string
   onClose: () => void
-  onOpen: (id: string) => void
+  /** `from` is the photo the panel showed: a late result never reopens a panel the owner closed or changed. */
+  onOpen: (id: string, from?: string) => void
   notice: Notice | null
   setNotice: (notice: Notice | null) => void
 }) {
@@ -81,6 +82,14 @@ function DetailBody({
         ...(withDetail ? [orpc.admin.media.get] : []),
       ].map((p) => queryClient.invalidateQueries({ queryKey: p.key() })),
     )
+  // A replace moves the photo on products, categories, locations and site slots: a form opened from a stale cache
+  // would otherwise save the old photo back.
+  const refreshOwners = () =>
+    Promise.all(
+      [orpc.admin.products, orpc.admin.categories, orpc.admin.locations, orpc.admin.site].map((p) =>
+        queryClient.invalidateQueries({ queryKey: p.key() }),
+      ),
+    )
   const save = useMutation({
     mutationFn: () =>
       browserClient.admin.media.update({ id, filename, alt: fromLocalizedDraft(alt, true), tags, keep }),
@@ -104,27 +113,28 @@ function DetailBody({
   })
   const restore = async (from: string, to: string, text: string, undo?: Notice["undo"]) => {
     const { byWasUsed } = await swap.mutateAsync({ from, to })
-    await refresh()
+    await Promise.all([refresh(), refreshOwners()])
     setNotice({ forId: to, text, undo: byWasUsed ? undefined : undo })
-    onOpen(to)
+    onOpen(to, id)
   }
   const finishCrop = async ({ file, fromMediaId }: CroppedResult, action: string) => {
     const made = await uploadMedia(file, () => {}, { croppedFromId: fromMediaId ?? id })
     const used = detail.data?.usageCount ?? 0
     const moved =
       action === "replace" && made.id !== id ? await browserClient.admin.media.replace({ id, by: made.id }) : null
-    await refresh()
+    await Promise.all([refresh(), moved ? refreshOwners() : null])
     setCropping(false)
     setNotice(
       action === "replace"
         ? {
             forId: made.id,
             text: `Photo recadrée et remplacée sur ${pagesText(used)}.`,
-            undo: moved?.byWasUsed ? undefined : { from: made.id, to: id },
+            // Only an exact way back: none when the crop was already shown somewhere, or is this very photo.
+            undo: moved && !moved.byWasUsed ? { from: made.id, to: id } : undefined,
           }
         : { forId: made.id, text: "La photo recadrée est ajoutée à la médiathèque. L'originale n'a pas changé." },
     )
-    onOpen(made.id)
+    onOpen(made.id, id)
   }
 
   if (detail.isError) return <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
@@ -335,7 +345,8 @@ export function MediaDetail({
   id: string | null
   onClose: () => void
   /** Shows another photo in the same panel (the crop just made, or the original). */
-  onOpen: (id: string) => void
+  /** `from` is the photo the panel showed: a late result never reopens a panel the owner closed or changed. */
+  onOpen: (id: string, from?: string) => void
 }) {
   const mobile = useIsMobile()
   const open = id !== null

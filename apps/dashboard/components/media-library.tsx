@@ -221,7 +221,11 @@ export function MediaLibrary() {
           upload={<MediaUploadZone />}
         />
       </PageBody>
-      <MediaDetail id={openId} onClose={() => setOpenId(null)} onOpen={setOpenId} />
+      <MediaDetail
+        id={openId}
+        onClose={() => setOpenId(null)}
+        onOpen={(to, from) => setOpenId((open) => (from === undefined || open === from ? to : open))}
+      />
     </>
   )
 }

@@ -63,15 +63,20 @@ export function MediaUploadZone({ onUploaded, shape }: { onUploaded?: (media: Me
   const [staged, setStaged] = useState<Staged[]>([])
   const [cropping, setCropping] = useState<Staged | null>(null)
   const urls = useRef(new Set<string>())
+  const alive = useRef(true)
   useEffect(() => {
     const made = urls.current
+    alive.current = true
     return () => {
+      alive.current = false
       for (const url of made) URL.revokeObjectURL(url)
     }
   }, [])
   const preview = (id: number, file: File) => {
     void makeThumbnail(file).then((url) => {
       if (!url) return
+      // Drawn after the zone was closed: nothing will ever show or free it.
+      if (!alive.current) return URL.revokeObjectURL(url)
       urls.current.add(url)
       setStaged((current) => {
         if (current.some((s) => s.id === id && s.file === file)) {
@@ -92,13 +97,15 @@ export function MediaUploadZone({ onUploaded, shape }: { onUploaded?: (media: Me
   const patch = (id: number, change: Partial<Row>) =>
     setRows((current) => current.map((row) => (row.id === id ? { ...row, ...change } : row)))
 
-  const run = async (files: File[]) => {
+  /** Sends the files and returns the ones that failed. */
+  const run = async (files: File[]): Promise<File[]> => {
     const jobs = files.map((file) => ({ file, id: ++counter.current }))
     setRows((current) => [
       ...jobs.map(({ file, id }) => ({ id, name: file.name, phase: "compress" as const })),
       ...current,
     ])
     const done: Media[] = []
+    const failed: File[] = []
     const queue = [...jobs]
     const worker = async () => {
       for (let job = queue.shift(); job; job = queue.shift()) {
@@ -112,6 +119,7 @@ export function MediaUploadZone({ onUploaded, shape }: { onUploaded?: (media: Me
                 ? error.message
                 : "Envoi impossible."
           patch(job.id, { phase: "error", error: message })
+          failed.push(job.file)
         }
       }
     }
@@ -122,6 +130,7 @@ export function MediaUploadZone({ onUploaded, shape }: { onUploaded?: (media: Me
       ),
     )
     if (done.length) onUploaded?.(done)
+    return failed
   }
 
   const pick = (list: FileList | null) => {
@@ -136,10 +145,16 @@ export function MediaUploadZone({ onUploaded, shape }: { onUploaded?: (media: Me
     setStaged((current) => current.filter((s) => s.id !== item.id))
   }
   const send = () => {
-    const files = staged.map((s) => s.file)
-    for (const s of staged) forget(s.url)
+    const items = staged
+    for (const s of items) forget(s.url)
     setStaged([])
-    void run(files)
+    // A photo that failed comes back to the list, with its crop, so the owner can send it again.
+    void run(items.map((s) => s.file)).then((failed) => {
+      const back = items.filter((s) => failed.includes(s.file)).map((s) => ({ ...s, id: ++counter.current, url: null }))
+      if (!back.length || !alive.current) return
+      setStaged((current) => [...back, ...current])
+      for (const item of back) preview(item.id, item.file)
+    })
   }
   const applyCrop = ({ file }: CroppedResult) => {
     const target = cropping

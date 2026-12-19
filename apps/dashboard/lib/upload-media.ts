@@ -1,4 +1,5 @@
-import { browserClient } from "@workspace/orpc/react"
+import { useQueryClient } from "@tanstack/react-query"
+import { browserClient, orpc } from "@workspace/orpc/react"
 import { assertMediaSize, compressImage } from "@/lib/compress-image"
 
 export type UploadPhase = "compress" | "send" | "check" | "done" | "existing" | "error"
@@ -53,6 +54,16 @@ export async function uploadMedia(
 }
 
 /** A crop goes to the library like any upload, remembering the photo it was cut from (the api keeps the root original). */
-export function uploadCrop(file: File, fromMediaId: string | null) {
-  return uploadMedia(file, () => {}, { croppedFromId: fromMediaId })
+/** Uploads a crop made in place (product, site slot, category, location), then refreshes the library and the meter. */
+export function useUploadCrop() {
+  const queryClient = useQueryClient()
+  return async (file: File, fromMediaId: string | null) => {
+    const made = await uploadMedia(file, () => {}, { croppedFromId: fromMediaId })
+    await Promise.all(
+      [orpc.admin.media.list, orpc.admin.media.tags, orpc.admin.uploads.usage].map((p) =>
+        queryClient.invalidateQueries({ queryKey: p.key() }),
+      ),
+    )
+    return made
+  }
 }

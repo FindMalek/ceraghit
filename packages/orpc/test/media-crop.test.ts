@@ -42,6 +42,7 @@ describe.skipIf(!url)("media crop", () => {
   const categoryIds: string[] = []
   const locationIds: string[] = []
   const siteIds: string[] = []
+  const mediaIds: string[] = []
 
   async function addMedia(name: string, over: Partial<typeof media.$inferInsert> = {}) {
     const [row] = await db
@@ -57,6 +58,7 @@ describe.skipIf(!url)("media crop", () => {
         ...over,
       })
       .returning({ id: media.id })
+    mediaIds.push(row!.id)
     return row!.id
   }
   async function addProduct(n: string, images: { mediaId: string; isMain?: boolean }[]) {
@@ -139,6 +141,8 @@ describe.skipIf(!url)("media crop", () => {
       .set({ croppedFromId: null })
       .where(like(media.key, `${prefix}%`))
     await db.delete(media).where(like(media.key, `${prefix}%`))
+    // The bundled fixture's key does not carry the run prefix.
+    if (mediaIds.length) await db.delete(media).where(inArray(media.id, mediaIds))
     await db.delete(uploads).where(like(uploads.key, `${prefix}%`))
     await db.close()
   })
@@ -168,6 +172,27 @@ describe.skipIf(!url)("media crop", () => {
     const detail = await owner.media.get({ id: first })
     expect(detail.croppedFromId).toBe(root)
     expect(detail.croppedFrom).toEqual({ id: root, src: `s3:${prefix}media/root-${run}.webp`, width: 800, height: 600 })
+  })
+
+  test("a crop keeps the original's tags first and stays within 12", async () => {
+    const tags = Array.from({ length: 12 }, (_, i) => `t${String(i).padStart(2, "0")}`)
+    const root = await addMedia(`full-${run}`, { tags })
+    const signed = await owner.media.sign(signInput({ croppedFromId: root, tags: ["nouveau"] }))
+    if (signed.status !== "upload") throw new Error("expected an upload")
+    const [row] = await db.select().from(media).where(eq(media.id, signed.mediaId))
+    expect(row?.tags).toEqual(tags)
+  })
+
+  test("an original whose crop is shown cannot be deleted and has no deletion date", async () => {
+    const root = await addMedia(`kept-${run}`, { unusedSince: new Date(Date.now() - 40 * 86_400_000) })
+    const crop = await addMedia(`kept-crop-${run}`, { croppedFromId: root })
+    await addProduct("k", [{ mediaId: crop, isMain: true }])
+
+    expect((await owner.media.get({ id: root })).deletesAt).toBeNull()
+    await expect(owner.media.remove({ id: root })).rejects.toMatchObject({
+      code: "CONFLICT",
+      message: "A crop of this image is in use. Delete or replace the crop first.",
+    })
   })
 
   test("sign refuses an original that is not in the library", async () => {

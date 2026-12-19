@@ -9,7 +9,7 @@ import { useAppConfig } from "@/components/app-config"
 import { type CroppedResult, ImageCropper } from "@/components/image-cropper"
 import { MediaPicker } from "@/components/media-picker"
 import { parseAspect } from "@/lib/crop-image"
-import { uploadCrop } from "@/lib/upload-media"
+import { useUploadCrop } from "@/lib/upload-media"
 
 export interface PickedImage {
   /** Preview and legacy value. */
@@ -31,6 +31,7 @@ export function MediaImageField({
   cropAspect?: string | null
   onChange: (value: PickedImage) => void
 }) {
+  const uploadCrop = useUploadCrop()
   const { webUrl } = useAppConfig()
   const [open, setOpen] = useState(false)
   const [cropping, setCropping] = useState(false)

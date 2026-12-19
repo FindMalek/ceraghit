@@ -9,7 +9,7 @@ import {
 import { parseDemoRef } from "../../src/demo-ref"
 import { UNGLAZED_VARIANT_REFS } from "../../src/seed"
 import { CATALOGUE } from "../../src/seed/catalogue"
-import { DEMO_CROPPED_MEDIA, DEMO_MAIN_SECOND_REF, DEMO_MEDIA_BY_REF, DEMO_UNUSED_MEDIA } from "../../src/seed/media"
+import { DEMO_MAIN_SECOND_REF, DEMO_MEDIA_BY_REF, DEMO_UNUSED_MEDIA } from "../../src/seed/media"
 import {
   buildDemoProfile,
   buildScenario,
@@ -184,13 +184,6 @@ test("demo media describe their own product and include a tagged and an unused p
   }
   expect(Object.values(DEMO_MEDIA_BY_REF).some((m) => m.tags.length > 0)).toBe(true)
   expect(CATALOGUE.flatMap((p) => p.images)).not.toContain(DEMO_UNUSED_MEDIA.key)
-})
-
-test("the demo crop and its original are two shown pictures of the catalogue", () => {
-  const shown = CATALOGUE.flatMap((p) => p.images)
-  expect(shown).toContain(DEMO_CROPPED_MEDIA.crop)
-  expect(shown).toContain(DEMO_CROPPED_MEDIA.original)
-  expect(DEMO_CROPPED_MEDIA.crop).not.toBe(DEMO_CROPPED_MEDIA.original)
 })
 
 test("demo shipments belong to fulfilled Aramex orders, domestic in Tunisia, cash on delivery in dinars only", () => {

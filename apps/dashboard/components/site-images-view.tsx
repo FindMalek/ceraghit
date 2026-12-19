@@ -24,7 +24,7 @@ import { ErrorState, LoadingRows } from "@/components/query-state"
 import { type CropShape, parseAspect } from "@/lib/crop-image"
 import { errorMessage } from "@/lib/errors"
 import { moveItem, type SlotItem, slotError, slotItemFromMedia, willCrop } from "@/lib/site-slot"
-import { uploadCrop } from "@/lib/upload-media"
+import { useUploadCrop } from "@/lib/upload-media"
 
 const HELP: Record<SiteSlot, string> = {
   hero: "Les photos qui défilent en haut de la page d'accueil. La première s'affiche en premier.",
@@ -75,6 +75,7 @@ function Tile({
   taken: string[]
   onChange: (next: SlotItem[] | ((list: SlotItem[]) => SlotItem[])) => void
 }) {
+  const uploadCrop = useUploadCrop()
   const { webUrl } = useAppConfig()
   const [picking, setPicking] = useState(false)
   const [altOpen, setAltOpen] = useState(false)
