@@ -82,14 +82,14 @@ function DetailBody({
         ...(withDetail ? [orpc.admin.media.get] : []),
       ].map((p) => queryClient.invalidateQueries({ queryKey: p.key() })),
     )
-  // A replace moves the photo on products, categories, locations and site slots: a form opened from a stale cache
-  // would otherwise save the old photo back.
-  const refreshOwners = () =>
-    Promise.all(
-      [orpc.admin.products, orpc.admin.categories, orpc.admin.locations, orpc.admin.site].map((p) =>
-        queryClient.invalidateQueries({ queryKey: p.key() }),
-      ),
-    )
+  // A replace moves the photo on products, categories, locations and site slots. Their cached copies are dropped,
+  // not only marked stale: a form seeds its draft once, from whatever the cache holds when it opens.
+  const refreshOwners = async () => {
+    for (const p of [orpc.admin.products, orpc.admin.categories, orpc.admin.locations, orpc.admin.site]) {
+      queryClient.removeQueries({ queryKey: p.key(), type: "inactive" })
+      await queryClient.invalidateQueries({ queryKey: p.key() })
+    }
+  }
   const save = useMutation({
     mutationFn: () =>
       browserClient.admin.media.update({ id, filename, alt: fromLocalizedDraft(alt, true), tags, keep }),
