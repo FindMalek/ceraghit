@@ -1,5 +1,6 @@
 import { relations, sql } from "drizzle-orm"
 import {
+  type AnyPgColumn,
   boolean,
   index,
   integer,
@@ -75,10 +76,13 @@ export const media = pgTable(
     /** Null while the upload is signed but not verified. */
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }),
     unusedSince: timestamp("unused_since", { withTimezone: true }),
+    /** The root original this photo was cropped from (never another crop). Cleanup keeps it while a crop is used. */
+    croppedFromId: uuid("cropped_from_id").references((): AnyPgColumn => media.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     uniqueIndex("media_hash_idx").on(t.hash),
+    index("media_cropped_from_idx").on(t.croppedFromId),
     index("media_created_idx").on(t.createdAt),
     index("media_filename_idx").on(t.filename),
   ],

@@ -222,7 +222,7 @@ function LocationSheet({
             <Field>
               <FieldLabel>Photo</FieldLabel>
               <MediaImageField
-                aspect="4/3"
+                aspect="1/1"
                 value={draft}
                 onChange={(picked) => setDraft((d) => ({ ...d, ...picked }))}
               />

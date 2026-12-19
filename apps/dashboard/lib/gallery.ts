@@ -47,6 +47,16 @@ export function replaceImage(list: GalleryItem[], index: number, media: Media): 
   return next
 }
 
+/** A crop of the same photo: keeps position, main flag and the photo's own alt text. */
+export function cropImage(list: GalleryItem[], index: number, media: Media): GalleryItem[] {
+  const old = list[index]
+  if (!old) return list
+  if (list.some((i, n) => n !== index && i.mediaId === media.id)) return list
+  const next = [...list]
+  next[index] = { ...fromMedia(media), isMain: old.isMain, alt: old.alt }
+  return next
+}
+
 export function fromMedia(media: Media): GalleryItem {
   return {
     mediaId: media.id,

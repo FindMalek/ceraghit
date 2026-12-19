@@ -22,7 +22,14 @@ import {
   shopProfile,
 } from "../schema"
 import { CATALOGUE, CATEGORIES } from "./catalogue"
-import { DEMO_MAIN_SECOND_REF, DEMO_MEDIA_BY_REF, DEMO_UNUSED_MEDIA, ensureSiteImages, syncBundledMedia } from "./media"
+import {
+  DEMO_CROPPED_MEDIA,
+  DEMO_MAIN_SECOND_REF,
+  DEMO_MEDIA_BY_REF,
+  DEMO_UNUSED_MEDIA,
+  ensureSiteImages,
+  syncBundledMedia,
+} from "./media"
 import {
   buildDemoProfile,
   buildScenario,
@@ -160,6 +167,9 @@ async function seedRows(db: Db, opts: SeedOptions): Promise<{ admin: boolean; ca
         .values({ ...DEMO_UNUSED_MEDIA, bytes: 1, confirmedAt: new Date(), unusedSince: new Date() })
         .onConflictDoNothing({ target: media.key })
     const mediaByKey = new Map(mediaRows.map((m) => [m.key, m.id]))
+    const cropOriginal = mediaByKey.get(DEMO_CROPPED_MEDIA.original)
+    if (opts.demo && cropOriginal)
+      await tx.update(media).set({ croppedFromId: cropOriginal }).where(eq(media.key, DEMO_CROPPED_MEDIA.crop))
     await tx.insert(productImages).values(
       rows.flatMap((row) =>
         byRef.get(row.ref)!.images.map((image, position) => ({

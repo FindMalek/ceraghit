@@ -23,6 +23,7 @@ import { useIsMobile } from "@workspace/ui/hooks/use-mobile"
 import { useCallback, useState } from "react"
 import { MediaBrowser } from "@/components/media-library"
 import { MediaUploadZone } from "@/components/media-upload-zone"
+import type { CropShape } from "@/lib/crop-image"
 import { DEFAULT_MEDIA_QUERY, type MediaQuery } from "@/lib/media-query"
 
 export interface MediaPickerProps {
@@ -32,6 +33,8 @@ export interface MediaPickerProps {
   max?: number
   selectedIds?: string[]
   title?: string
+  /** Locks the crop of new uploads to the shape the page shows. */
+  shape?: CropShape
   onSelect(media: Media[]): void
 }
 
@@ -39,6 +42,7 @@ function PickerBody({
   multiple,
   max,
   selectedIds = [],
+  shape,
   onSelect,
   onOpenChange,
   footer: Footer,
@@ -92,6 +96,7 @@ function PickerBody({
         </TabsContent>
         <TabsContent value="upload" className="pt-3">
           <MediaUploadZone
+            shape={shape}
             onUploaded={(media) => {
               setPicked((p) => [...p, ...media])
               setIds((current) =>

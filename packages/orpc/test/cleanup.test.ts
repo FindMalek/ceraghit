@@ -142,6 +142,27 @@ describe.skipIf(!url)("media cleanup", () => {
   )
 
   test(
+    "an original stays while one of its crops is shown, and goes 30 days after the crop stops being used",
+    inTx(async () => {
+      const original = await add("original")
+      const crop = await add("crop")
+      await db.update(media).set({ croppedFromId: original.id }).where(eq(media.id, crop.id))
+      await db.insert(categories).values({ slug: `k-${run}`, name: { fr: "T" }, imageMediaId: crop.id })
+      await sweep(at(0))
+      await sweep(at(90 * DAY))
+      expect(mine()).toEqual([])
+      expect((await db.select().from(media).where(eq(media.id, original.id)))[0]?.unusedSince).toBeNull()
+      await db
+        .update(categories)
+        .set({ imageMediaId: null })
+        .where(eq(categories.slug, `k-${run}`))
+      await sweep(at(91 * DAY))
+      await sweep(at(122 * DAY))
+      expect(mine().sort()).toEqual([key("crop"), key("original")])
+    }),
+  )
+
+  test(
     "a dry run reports the file and changes nothing",
     inTx(async () => {
       await add("dry")

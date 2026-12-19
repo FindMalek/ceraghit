@@ -32,6 +32,7 @@ export const LIMITS = {
   mediaSign: { max: 60, windowMs: 10 * MINUTE },
   mediaConfirm: { max: 60, windowMs: 10 * MINUTE },
   mediaRemove: { max: 60, windowMs: 10 * MINUTE },
+  mediaReplace: { max: 60, windowMs: 10 * MINUTE },
 } as const satisfies Record<string, Limit>
 
 /** Rows older than this are dead for every limit above. */

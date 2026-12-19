@@ -1,0 +1,170 @@
+{
+  "id": "76",
+  "slug": "recadrer-photos",
+  "title_fr": "Recadrer une photo (nouvelle ou déjà en ligne)",
+  "start": {
+    "app": "dashboard",
+    "path": "/media",
+    "loggedIn": true
+  },
+  "steps": [
+    {
+      "action": "upload",
+      "target": {
+        "label": "Choisir des photos"
+      },
+      "value": "banner-1.png",
+      "caption_fr": "Ajoutez une photo, puis Recadrer.",
+      "holdMs": 1500,
+      "only": "desktop",
+      "voice": true
+    },
+    {
+      "action": "upload",
+      "target": {
+        "label": "Choisir des photos"
+      },
+      "value": "banner-1.webp",
+      "caption_fr": "Ajoutez une photo, puis Recadrer.",
+      "holdMs": 1500,
+      "only": "mobile",
+      "voice": true
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Recadrer",
+        "exact": true
+      },
+      "caption_fr": "Ajoutez une photo, puis Recadrer."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "radio",
+        "name": "Carré"
+      },
+      "caption_fr": "Choisissez le format."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Zoomer",
+        "exact": true
+      },
+      "caption_fr": "Zoomez et glissez pour placer."
+    },
+    {
+      "action": "press",
+      "target": {
+        "label": "Zone de recadrage. Flèches pour déplacer, + et - pour zoomer."
+      },
+      "value": "ArrowLeft",
+      "caption_fr": "Zoomez et glissez pour placer.",
+      "holdMs": 600
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Pivoter d'un quart de tour"
+      },
+      "caption_fr": "La flèche fait pivoter."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Valider"
+      },
+      "caption_fr": "Validez, puis envoyez."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Envoyer la photo",
+        "exact": true
+      },
+      "caption_fr": "Validez, puis envoyez.",
+      "holdMs": 2000
+    },
+    {
+      "action": "fill",
+      "target": {
+        "role": "searchbox",
+        "name": "Rechercher une photo"
+      },
+      "value": "Curda",
+      "caption_fr": "Photo déjà en ligne : ouvrez-la, Recadrer."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "curda-seca-0010-1.webp, ouvrir"
+      },
+      "caption_fr": "Photo déjà en ligne : ouvrez-la, Recadrer."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Recadrer",
+        "exact": true
+      },
+      "caption_fr": "Photo déjà en ligne : ouvrez-la, Recadrer."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "radio",
+        "name": "4:5"
+      },
+      "caption_fr": "Photo déjà en ligne : ouvrez-la, Recadrer."
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Remplacer partout"
+      },
+      "caption_fr": "Remplacer partout change toutes ses pages.",
+      "holdMs": 2500
+    },
+    {
+      "action": "hover",
+      "target": {
+        "role": "button",
+        "name": "Annuler",
+        "exact": true
+      },
+      "caption_fr": "Annuler revient en arrière.",
+      "only": "desktop",
+      "voice": true
+    },
+    {
+      "action": "wait",
+      "caption_fr": "Annuler revient en arrière.",
+      "holdMs": 1500,
+      "only": "mobile",
+      "voice": true
+    },
+    {
+      "action": "click",
+      "target": {
+        "role": "button",
+        "name": "Rétablir l'original"
+      },
+      "caption_fr": "L'original est gardé : Rétablir l'original.",
+      "holdMs": 2500
+    },
+    {
+      "action": "wait",
+      "caption_fr": "Sur un produit : menu, Recadrer, au bon format.",
+      "holdMs": 2500
+    }
+  ]
+}

@@ -9,6 +9,12 @@ const KNOWN: [RegExp, (match: RegExpMatchArray) => string][] = [
     () => "Envoi pas encore vérifiable. Réessayez dans un instant.",
   ],
   [/^Media not found\.?$/, () => "Image introuvable."],
+  [/^The original photo is no longer available\.?$/, () => "La photo d'origine n'existe plus dans la médiathèque."],
+  [/^Could not read this image/, () => "La photo n'a pas pu être chargée. Réessayez."],
+  [/^This image cannot be edited\.?$/, () => "Cette photo ne peut pas être recadrée."],
+  [/^The image file is missing\.?$/, () => "Le fichier de cette photo est introuvable."],
+  [/^Pick a different photo\.?$/, () => "Choisissez une autre photo."],
+  [/^Too many uploads/, () => "Trop d'envois, réessayez dans quelques minutes."],
   [
     /^A photo is no longer available\.?$/,
     () => "Une photo n'existe plus dans la médiathèque. Retirez-la puis enregistrez.",
@@ -106,4 +112,10 @@ export function errorMessage(error: unknown): string {
   }
   if (error.code === "UNAUTHORIZED") return "Session expirée. Reconnectez-vous."
   return "Une erreur est survenue. Réessayez."
+}
+
+/** The api's errors translated, the dashboard's own (already French, from compressing or cropping) as they are. */
+export function localErrorMessage(error: unknown): string {
+  if (error instanceof ORPCError) return errorMessage(error)
+  return error instanceof Error && error.message ? error.message : "Une erreur est survenue. Réessayez."
 }

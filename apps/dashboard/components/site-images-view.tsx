@@ -1,6 +1,6 @@
 "use client"
 
-import { ArrowSquareOutIcon, DotsThreeIcon, ImagesIcon } from "@phosphor-icons/react"
+import { ArrowSquareOutIcon, CropIcon, DotsThreeIcon, ImagesIcon } from "@phosphor-icons/react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { orpc } from "@workspace/orpc/react"
 import { imageSrc, SITE_SLOT_KEYS, SITE_SLOTS, type SiteSlot } from "@workspace/sdk"
@@ -16,12 +16,15 @@ import { showError } from "@workspace/ui/components/error-banner"
 import { Spinner } from "@workspace/ui/components/spinner"
 import { useEffect, useState } from "react"
 import { useAppConfig } from "@/components/app-config"
+import { type CroppedResult, ImageCropper } from "@/components/image-cropper"
 import { MediaPicker } from "@/components/media-picker"
 import { PageBody, PageHeader } from "@/components/page-header"
 import { AltDialog } from "@/components/product-gallery-field"
 import { ErrorState, LoadingRows } from "@/components/query-state"
+import { type CropShape, parseAspect } from "@/lib/crop-image"
 import { errorMessage } from "@/lib/errors"
 import { moveItem, type SlotItem, slotError, slotItemFromMedia, willCrop } from "@/lib/site-slot"
+import { uploadCrop } from "@/lib/upload-media"
 
 const HELP: Record<SiteSlot, string> = {
   hero: "Les photos qui défilent en haut de la page d'accueil. La première s'affiche en premier.",
@@ -33,6 +36,13 @@ const HELP: Record<SiteSlot, string> = {
   "og-atelier": "L'image affichée quand on partage la page Atelier. Format conseillé 1200 × 630.",
   "og-custom": "L'image affichée quand on partage la page Sur mesure. Format conseillé 1200 × 630.",
   texture: "Le grain de papier en fond de page.",
+}
+
+/** The frame the storefront shows this slot in, null when any shape works (the paper texture). */
+export function slotShape(slot: SiteSlot): CropShape | undefined {
+  const { aspect, label } = SITE_SLOTS[slot]
+  const ratio = parseAspect(aspect)
+  return ratio && aspect ? { ratio, label: `${label} (${aspect.replace("/", ":")})` } : undefined
 }
 
 type ServerItem = {
@@ -54,18 +64,29 @@ function Tile({
   item,
   index,
   total,
+  taken,
   onChange,
 }: {
   slot: SiteSlot
   item: SlotItem
   index: number
   total: number
+  /** Photos the other tiles of the slot show: a crop that matches one of them would show it twice. */
+  taken: string[]
   onChange: (next: SlotItem[] | ((list: SlotItem[]) => SlotItem[])) => void
 }) {
   const { webUrl } = useAppConfig()
   const [picking, setPicking] = useState(false)
   const [altOpen, setAltOpen] = useState(false)
+  const [cropOpen, setCropOpen] = useState(false)
   const rule = SITE_SLOTS[slot]
+  const shape = slotShape(slot)
+  const finishCrop = async ({ file, fromMediaId }: CroppedResult) => {
+    const made = await uploadCrop(file, fromMediaId)
+    if (taken.includes(made.id)) throw new Error("Cette photo recadrée est déjà dans cet emplacement.")
+    patch({ ...slotItemFromMedia(made), visible: item.visible, alt: item.alt })
+    setCropOpen(false)
+  }
   const n = index + 1
   const patch = (p: Partial<SlotItem>) => onChange((list) => list.map((it, i) => (i === index ? { ...it, ...p } : it)))
   return (
@@ -79,7 +100,17 @@ function Tile({
         />
         {!item.visible && <Badge className="absolute start-2 top-2">Masquée</Badge>}
       </div>
-      {willCrop(slot, item) && <p className="px-2 pt-1 text-muted-foreground text-xs">Cette photo sera recadrée.</p>}
+      {willCrop(slot, item) && (
+        <Button
+          type="button"
+          variant="ghost"
+          className="mx-1 mt-1 h-auto min-h-11 shrink justify-start whitespace-normal px-2 py-1.5 text-start text-muted-foreground text-xs"
+          onClick={() => setCropOpen(true)}
+        >
+          <CropIcon />
+          Le site coupe les bords : choisir le cadrage
+        </Button>
+      )}
       <div className="flex items-center justify-between gap-1 p-1">
         <span className="ps-2 text-muted-foreground text-sm tabular-nums">{n}</span>
         <DropdownMenu>
@@ -97,6 +128,9 @@ function Tile({
             <DotsThreeIcon />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem className="min-h-11" onClick={() => setCropOpen(true)}>
+              Recadrer…
+            </DropdownMenuItem>
             <DropdownMenuItem className="min-h-11" onClick={() => setPicking(true)}>
               Remplacer…
             </DropdownMenuItem>
@@ -140,6 +174,7 @@ function Tile({
       {picking && (
         <MediaPicker
           open
+          shape={shape}
           onOpenChange={(open) => !open && setPicking(false)}
           onSelect={(picked) => {
             const m = picked[0]
@@ -147,6 +182,12 @@ function Tile({
           }}
         />
       )}
+      <ImageCropper
+        source={cropOpen ? { kind: "media", id: item.mediaId } : null}
+        shape={shape}
+        onCancel={() => setCropOpen(false)}
+        onDone={finishCrop}
+      />
       {altOpen && (
         <AltDialog
           item={item}
@@ -206,7 +247,15 @@ function Section({ slot, server }: { slot: SiteSlot; server: ServerItem[] }) {
             aria-label={rule.label}
           >
             {draft.map((item, index) => (
-              <Tile key={item.mediaId} slot={slot} item={item} index={index} total={draft.length} onChange={change} />
+              <Tile
+                key={item.mediaId}
+                slot={slot}
+                item={item}
+                index={index}
+                total={draft.length}
+                taken={draft.filter((_, i) => i !== index).map((i) => i.mediaId)}
+                onChange={change}
+              />
             ))}
           </ul>
         </fieldset>
@@ -256,6 +305,7 @@ function Section({ slot, server }: { slot: SiteSlot; server: ServerItem[] }) {
           open
           onOpenChange={(open) => !open && setPicker(false)}
           multiple={rule.multiple}
+          shape={slotShape(slot)}
           max={rule.multiple ? rule.max - draft.length : undefined}
           onSelect={(picked) =>
             change((list) => {

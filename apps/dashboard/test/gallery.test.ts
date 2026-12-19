@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Media } from "@workspace/sdk"
-import { addImages, type GalleryItem, moveImage, removeImage, replaceImage, setMain } from "../lib/gallery"
+import { addImages, cropImage, type GalleryItem, moveImage, removeImage, replaceImage, setMain } from "../lib/gallery"
 
 const item = (id: string, isMain = false): GalleryItem => ({
   mediaId: id,
@@ -50,5 +50,15 @@ describe("gallery helpers", () => {
     expect(addImages([], [media("a")])[0]?.isMain).toBe(true)
     const full = Array.from({ length: 12 }, (_, n) => item(`x${n}`, n === 0))
     expect(addImages(full, [media("new")])).toHaveLength(12)
+  })
+
+  test("a crop takes the photo's place with its main flag and its own alt text", () => {
+    const withAlt = [{ ...item("a", true), alt: { fr: "Vase bleu" } }, item("b")]
+    const next = cropImage(withAlt, 0, media("a2"))
+    expect(next.map((i) => [i.mediaId, i.isMain, i.alt?.fr ?? null])).toEqual([
+      ["a2", true, "Vase bleu"],
+      ["b", false, null],
+    ])
+    expect(cropImage(withAlt, 0, media("b"))).toBe(withAlt)
   })
 })

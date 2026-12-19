@@ -885,6 +885,19 @@ export const TUTORIALS: readonly Tutorial[] = [
     description: "Régler après combien de jours une commande en virement ou à la livraison non payée est annulée.",
   },
   {
+    id: "76-recadrer-photos",
+    slug: "recadrer-photos",
+    title: "Recadrer une photo (nouvelle ou déjà en ligne)",
+    area: "dashboard",
+    audience: ["owner"],
+    devices: ["desktop", "mobile"],
+    lengthSeconds: 120,
+    tags: ["recadrer", "rogner", "cadrage", "zoom", "pivoter", "photos", "médiathèque", "original"],
+    description:
+      "Recadrer une photo avant de l'envoyer, puis une photo déjà utilisée : remplacer partout, annuler, rétablir l'original.",
+    routes: ["/media"],
+  },
+  {
     id: "77-reglages-payoneer",
     slug: "reglages-payoneer",
     title: "Activer Payoneer et choisir son mode",

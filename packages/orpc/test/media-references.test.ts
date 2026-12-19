@@ -15,6 +15,8 @@ test("every foreign key to media.id is listed in MEDIA_REFERENCES", () => {
   for (const t of Object.values(schema)) {
     if (!is(t, PgTable)) continue
     const cfg = getTableConfig(t)
+    // `media.cropped_from_id` is lineage between two photos, not a place a photo is shown.
+    if (cfg.name === "media") continue
     for (const fk of cfg.foreignKeys) {
       const ref = fk.reference()
       if (getTableConfig(ref.foreignTable).name === "media")

@@ -988,6 +988,8 @@ export const mediaSchema = z.object({
   unusedSince: z.string().nullable(),
   /** `unusedSince` + 30 days, null when used or pinned. */
   deletesAt: z.string().nullable(),
+  /** The root original this photo was cropped from, null for an original or once the original is deleted. */
+  croppedFromId: z.string().nullable(),
   createdAt: z.string(),
 })
 export type Media = z.infer<typeof mediaSchema>
@@ -1002,6 +1004,8 @@ export const mediaSignSchema = z.object({
   /** sha-256 hex of the compressed file. */
   hash: z.string().regex(/^[a-f0-9]{64}$/),
   tags: z.array(z.string().trim().min(1).max(40)).max(12).default([]),
+  /** The photo this upload was cropped from: the new photo remembers its root original and copies its alt and tags. */
+  croppedFromId: z.string().uuid().optional(),
 })
 export const mediaSortSchema = z.enum(["newest", "oldest", "name", "size", "usage"])
 export const mediaListQuerySchema = z.object({
@@ -1024,7 +1028,19 @@ export const mediaUsageSchema = z.object({
   /** Dashboard path of the owner, e.g. `/products/<id>`. */
   href: z.string(),
 })
-export const mediaDetailSchema = mediaSchema.extend({ usage: z.array(mediaUsageSchema) })
+export const mediaDetailSchema = mediaSchema.extend({
+  usage: z.array(mediaUsageSchema),
+  /** The original still in the library, to crop again from full pixels or restore it. */
+  croppedFrom: z
+    .object({
+      id: z.string(),
+      src: z.string(),
+      width: z.number().int().nullable(),
+      height: z.number().int().nullable(),
+    })
+    .nullable(),
+})
+export const mediaReplaceSchema = z.object({ id: z.string().uuid(), by: z.string().uuid() })
 export const mediaUpdateSchema = z.object({
   id: z.string().uuid(),
   filename: z.string().trim().min(1).max(80).optional(),

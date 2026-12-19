@@ -141,6 +141,13 @@
       "when": 1795648502123,
       "tag": "0019_flowery_master_chief",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797596328474,
+      "tag": "0020_chilly_captain_flint",
+      "breakpoints": true
     }
   ]
 }

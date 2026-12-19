@@ -72,6 +72,7 @@ test("a big picture is shrunk to WebP in the browser, a copy is not stored twice
   await step("drop a 3200 x 2200 PNG on the upload zone", async () => {
     const png = await drawn(page, "image/png", 3200, 2200)
     await page.locator('input[type="file"]').first().setInputFiles({ name, mimeType: "image/png", buffer: png })
+    await page.getByRole("button", { name: "Envoyer la photo", exact: true }).click()
     // The row exists from the sign call on; wait for the confirmed one, after the bytes arrived.
     await expect.poll(async () => (await mediaRows(`grande-photo-${id}%`)).filter((r) => r.confirmed).length).toBe(1)
   })
@@ -125,6 +126,7 @@ test("a browser that cannot encode WebP (Safari) still uploads a WebP through th
       }
     })
     await page.locator('input[type="file"]').first().setInputFiles({ name, mimeType: "image/png", buffer: png })
+    await page.getByRole("button", { name: "Envoyer la photo", exact: true }).click()
     await expect
       .poll(async () => (await mediaRows(name.replace(".png", "%"))).filter((r) => r.confirmed).length)
       .toBe(1)

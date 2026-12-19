@@ -17,7 +17,11 @@ export const STORAGE_FULL_TEXT = "Le stockage est plein. Supprimez des photos in
  * Compress to WebP, reserve with a hash (duplicates come back as "existing" and cost no bytes), PUT, confirm. The
  * storage limit is only checked by the server when it signs a new file: a client estimate would refuse a duplicate.
  */
-export async function uploadMedia(original: File, onPhase: (phase: UploadPhase) => void) {
+export async function uploadMedia(
+  original: File,
+  onPhase: (phase: UploadPhase) => void,
+  options: { croppedFromId?: string | null } = {},
+) {
   onPhase("compress")
   const file = await compressImage(original)
   if (file.type !== "image/webp") throw new Error(NO_WEBP_MESSAGE)
@@ -33,6 +37,7 @@ export async function uploadMedia(original: File, onPhase: (phase: UploadPhase) 
     height,
     hash: await sha256(file),
     tags: [],
+    ...(options.croppedFromId ? { croppedFromId: options.croppedFromId } : {}),
   })
   if (signed.status === "existing") {
     onPhase("existing")
@@ -45,4 +50,9 @@ export async function uploadMedia(original: File, onPhase: (phase: UploadPhase) 
   const media = await browserClient.admin.media.confirm({ id: signed.mediaId })
   onPhase("done")
   return media
+}
+
+/** A crop goes to the library like any upload, remembering the photo it was cut from (the api keeps the root original). */
+export function uploadCrop(file: File, fromMediaId: string | null) {
+  return uploadMedia(file, () => {}, { croppedFromId: fromMediaId })
 }

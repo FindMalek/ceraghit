@@ -46,7 +46,29 @@ ni à personne. Pour la changer, saisissez-en une nouvelle.
 
 ## 4. Photos
 
-- « Médiathèque » : toutes les photos envoyées. Glissez-déposez ou utilisez le bouton. Les photos sont réduites
+- « Médiathèque » : toutes les photos envoyées. Glissez-déposez ou utilisez le bouton. Les photos choisies attendent
+  d'abord sous forme de vignettes : touchez **Recadrer** sur celles qui en ont besoin, puis **Envoyer**. Les photos sont
+  réduites automatiquement.
+
+### Recadrer une photo
+
+- L'écran de recadrage est le même sur téléphone et sur ordinateur : le cadre reste fixe, vous **glissez la photo**
+  pour la placer et vous **zoomez** (pincer, molette, curseur ou boutons). Le bouton flèche **pivote d'un quart de
+  tour**, l'autre **réinitialise**. Au clavier : flèches pour déplacer, + et - pour zoomer.
+- Le résultat s'affiche en pixels. Sous 200 px le recadrage est refusé ; sous 600 px un message prévient que la photo
+  peut paraître floue.
+- **Photo nouvelle** : avant l'envoi, touchez la vignette ou « Recadrer ».
+- **Photo d'un produit** : menu « … » de la photo, « Recadrer… ». Le cadre est carré, comme sur la boutique. Le
+  changement compte quand vous enregistrez le produit.
+- **Images du site** : menu « … », « Recadrer… », ou le lien « Le site coupe les bords : choisir le cadrage ». Le cadre
+  prend la forme de l'emplacement (diaporama 3:4, partage 1200 × 630…).
+- **Catégorie ou adresse** : bouton « Recadrer » à côté de la photo.
+- **Depuis la médiathèque** : ouvrez la photo, « Recadrer », choisissez un format (Original, Carré, 4:5, 3:4, 4:3, 3:2,
+  16:9). Si la photo sert déjà quelque part : « Remplacer partout » met le recadrage sur toutes ces pages, « Enregistrer
+  une copie » garde l'ancienne telle quelle. Juste après, « Annuler » remet l'ancienne.
+- L'original n'est jamais modifié : un recadrage est une nouvelle photo qui se souvient de son original. Sur une photo
+  recadrée, « Voir l'original », « Rétablir l'original » (le remet partout) et, dans l'écran de recadrage, « Partir de la
+  photo d'origine » pour récupérer les bords coupés. Un original dont un recadrage est utilisé n'est jamais supprimé
   automatiquement.
 - Remplissez le **texte alternatif** (fr, en, ar) : il décrit la photo aux personnes qui ne la voient pas et aide le
   référencement.

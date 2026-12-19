@@ -119,6 +119,7 @@ function CategoryDialog({
               <FieldLabel>Image</FieldLabel>
               <MediaImageField
                 aspect="4/5"
+                cropAspect={null}
                 value={draft}
                 onChange={(picked) => setDraft((d) => ({ ...d, ...picked }))}
               />

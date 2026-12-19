@@ -17,7 +17,7 @@ import {
   SITE_SLOTS,
   slugify,
 } from "@workspace/sdk"
-import { type AnyColumn, and, asc, desc, eq, getTableColumns, type SQL, sql } from "drizzle-orm"
+import { type AnyColumn, and, asc, desc, eq, getTableColumns, inArray, type SQL, sql } from "drizzle-orm"
 import type { PgTable } from "drizzle-orm/pg-core"
 import type { z } from "zod"
 import { type Storage, TOO_LARGE } from "./storage"
@@ -46,6 +46,13 @@ export function usageCountSql() {
   return sql<number>`(${sql.join(counts, sql` + `)})::int`
 }
 
+/** True when a crop of the picture is shown somewhere, for a query on `media`: cleanup keeps such an original. */
+export function cropInUseSql() {
+  // Inside the subquery `media` is aliased, so ${media.id} still names the outer row.
+  const uses = MEDIA_REFERENCES.map((r) => sql`exists (select 1 from ${r.table} where ${r.column} = crop.id)`)
+  return sql<boolean>`exists (select 1 from ${media} crop where crop.cropped_from_id = ${media.id} and (${sql.join(uses, sql` or `)}))`
+}
+
 const DAY = 86_400_000
 const UNUSED_GRACE_DAYS = 30
 
@@ -70,6 +77,7 @@ function toMedia(m: MediaRow, usageCount: number): Media {
     unusedSince: m.unusedSince?.toISOString() ?? null,
     deletesAt:
       m.unusedSince && !m.keep ? new Date(m.unusedSince.getTime() + UNUSED_GRACE_DAYS * DAY).toISOString() : null,
+    croppedFromId: m.croppedFromId,
     createdAt: m.createdAt.toISOString(),
   }
 }
@@ -180,7 +188,19 @@ async function getMediaOrThrow(db: Db, id: string): Promise<Media> {
 export async function getMediaDetail(db: Db, id: string) {
   const found = await getMedia(db, id)
   if (!found) throw new ORPCError("NOT_FOUND", { message: "Media not found." })
-  return { ...found, usage: await mediaUsage(db, id) }
+  const [original] = found.croppedFromId
+    ? await db
+        .select({ id: media.id, key: media.key, source: media.source, width: media.width, height: media.height })
+        .from(media)
+        .where(and(eq(media.id, found.croppedFromId), sql`${media.confirmedAt} is not null`))
+    : []
+  return {
+    ...found,
+    usage: await mediaUsage(db, id),
+    croppedFrom: original
+      ? { id: original.id, src: mediaSrc(original), width: original.width, height: original.height }
+      : null,
+  }
 }
 
 /** A rename only changes the display and download name: the bucket key stays, so every URL keeps working. */
@@ -274,6 +294,15 @@ export async function signMedia(
     const existing = await getMedia(db, found.id)
     if (existing) return { status: "existing", media: existing }
   }
+  let lineage: { croppedFromId: string; alt: MediaRow["alt"]; tags: string[] } | null = null
+  if (input.croppedFromId) {
+    const [source] = await db
+      .select({ id: media.id, croppedFromId: media.croppedFromId, alt: media.alt, tags: media.tags })
+      .from(media)
+      .where(and(eq(media.id, input.croppedFromId), sql`${media.confirmedAt} is not null`))
+    if (!source) throw new ORPCError("BAD_REQUEST", { message: "The original photo is no longer available." })
+    lineage = { croppedFromId: source.croppedFromId ?? source.id, alt: source.alt, tags: source.tags }
+  }
   if (found) await dropMedia(db, storage, found)
 
   const { key, filename } = mediaKey(storage.prefix, input.originalName)
@@ -290,7 +319,9 @@ export async function signMedia(
       width: input.width,
       height: input.height,
       hash: input.hash,
-      tags: input.tags,
+      tags: lineage ? [...new Set([...lineage.tags, ...input.tags])].sort() : input.tags,
+      alt: lineage?.alt ?? null,
+      croppedFromId: lineage?.croppedFromId ?? null,
     })
     .onConflictDoNothing({ target: media.hash })
     .returning({ id: media.id })
@@ -361,3 +392,210 @@ export const fkViolation = (error: unknown): boolean =>
   typeof error === "object" &&
   error !== null &&
   ((error as { code?: string }).code === "23503" || fkViolation((error as { cause?: unknown }).cause))
+
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0]
+
+/** Owners of each kind repointed from `id` to `by`, in the caller's transaction. Rows of the same owner merge. */
+async function repointProducts(tx: Tx, id: string, by: MediaRow): Promise<number> {
+  const rows = await tx
+    .select({
+      id: productImages.id,
+      productId: productImages.productId,
+      mediaId: productImages.mediaId,
+      isMain: productImages.isMain,
+    })
+    .from(productImages)
+    .where(inArray(productImages.mediaId, [id, by.id]))
+    .orderBy(asc(productImages.position), asc(productImages.id))
+    .for("update")
+  const owners = new Set(rows.filter((r) => r.mediaId === id).map((r) => r.productId))
+  for (const productId of owners) {
+    const mine = rows.filter((r) => r.productId === productId)
+    const old = mine.filter((r) => r.mediaId === id)
+    const kept = mine.find((r) => r.mediaId === by.id)
+    if (!kept) {
+      await tx
+        .update(productImages)
+        .set({ mediaId: by.id, image: mediaSrc(by) })
+        .where(
+          inArray(
+            productImages.id,
+            old.map((r) => r.id),
+          ),
+        )
+      continue
+    }
+    // The product already shows `by`: drop the old rows (first, for the one-main index), the kept row takes over main.
+    await tx.delete(productImages).where(
+      inArray(
+        productImages.id,
+        old.map((r) => r.id),
+      ),
+    )
+    if (old.some((r) => r.isMain) && !kept.isMain)
+      await tx.update(productImages).set({ isMain: true }).where(eq(productImages.id, kept.id))
+    const left = await tx
+      .select({ id: productImages.id })
+      .from(productImages)
+      .where(eq(productImages.productId, productId))
+      .orderBy(asc(productImages.position), asc(productImages.id))
+    for (const [position, r] of left.entries())
+      await tx.update(productImages).set({ position }).where(eq(productImages.id, r.id))
+  }
+  return owners.size
+}
+
+async function repointSite(tx: Tx, id: string, by: string, now: Date): Promise<number> {
+  const rows = await tx
+    .select({ id: siteImages.id, slot: siteImages.slot, mediaId: siteImages.mediaId, visible: siteImages.visible })
+    .from(siteImages)
+    .where(inArray(siteImages.mediaId, [id, by]))
+    .orderBy(asc(siteImages.position), asc(siteImages.id))
+    .for("update")
+  const slots = new Set(rows.filter((r) => r.mediaId === id).map((r) => r.slot))
+  for (const slot of slots) {
+    const old = rows.filter((r) => r.slot === slot && r.mediaId === id)
+    const kept = rows.find((r) => r.slot === slot && r.mediaId === by)
+    const ids = old.map((r) => r.id)
+    if (!kept) {
+      await tx.update(siteImages).set({ mediaId: by, updatedAt: now }).where(inArray(siteImages.id, ids))
+      continue
+    }
+    await tx.delete(siteImages).where(inArray(siteImages.id, ids))
+    if (old.some((r) => r.visible) && !kept.visible)
+      await tx.update(siteImages).set({ visible: true, updatedAt: now }).where(eq(siteImages.id, kept.id))
+  }
+  return slots.size
+}
+
+/**
+ * Shows `by` everywhere `id` was shown (products, categories, locations, site slots), in one transaction. Both photos
+ * stay in the library, so replacing back undoes it. Returns how many owners changed.
+ */
+/**
+ * Moves every page from `id` to `by`. `byWasUsed` tells the dashboard whether an undo would be exact: when `by`
+ * already showed on pages, moving back would take those pages too, so no undo is offered.
+ */
+export async function replaceMedia(
+  db: Db,
+  id: string,
+  by: string,
+  now: Date,
+): Promise<{ replaced: number; byWasUsed: boolean }> {
+  if (id === by) throw new ORPCError("BAD_REQUEST", { message: "Pick a different photo." })
+  return db.transaction(async (tx) => {
+    // Both rows locked (in id order) so neither can be deleted while the references move.
+    const rows = await tx
+      .select()
+      .from(media)
+      .where(inArray(media.id, [id, by]))
+      .orderBy(asc(media.id))
+      .for("update")
+    const from = rows.find((r) => r.id === id)
+    const to = rows.find((r) => r.id === by)
+    if (!from?.confirmedAt || !to?.confirmedAt) throw new ORPCError("NOT_FOUND", { message: "Media not found." })
+    const [before] = await tx.select({ n: usageCountSql() }).from(media).where(eq(media.id, by))
+    const byWasUsed = Number(before?.n ?? 0) > 0
+    const owner = { imageMediaId: by, image: mediaSrc(to) }
+    const cats = await tx
+      .update(categories)
+      .set(owner)
+      .where(eq(categories.imageMediaId, id))
+      .returning({ id: categories.id })
+    const locs = await tx
+      .update(locations)
+      .set(owner)
+      .where(eq(locations.imageMediaId, id))
+      .returning({ id: locations.id })
+    const replaced =
+      (await repointProducts(tx, id, to)) + cats.length + locs.length + (await repointSite(tx, id, by, now))
+    if (replaced > 0 && to.unusedSince) {
+      await tx.update(media).set({ unusedSince: null }).where(eq(media.id, by))
+      await tx.update(uploads).set({ unusedSince: null }).where(eq(uploads.key, to.key))
+    }
+    return { replaced, byWasUsed }
+  })
+}
+
+const FETCH_TIMEOUT_MS = 10_000
+const UNREADABLE = "Could not read this image, try again."
+
+async function fetchImage(
+  http: typeof fetch,
+  url: URL,
+  redirect: RequestRedirect,
+): Promise<{ bytes: Uint8Array; type: string }> {
+  if (url.protocol !== "https:" && url.protocol !== "http:")
+    throw new ORPCError("BAD_REQUEST", { message: "This image cannot be edited." })
+  let res: Response
+  try {
+    res = await http(url, { redirect, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+  } catch {
+    throw new ORPCError("SERVICE_UNAVAILABLE", { message: UNREADABLE })
+  }
+  const type = res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? ""
+  const declared = Number(res.headers.get("content-length") ?? 0)
+  if (!res.ok || !res.body || !type.startsWith("image/") || declared > MEDIA_MAX_BYTES) {
+    await res.body?.cancel().catch(() => {})
+    if (res.status === 404) throw new ORPCError("NOT_FOUND", { message: "The image file is missing." })
+    if (res.ok) throw new ORPCError("BAD_REQUEST", { message: "This image cannot be edited." })
+    throw new ORPCError("SERVICE_UNAVAILABLE", { message: UNREADABLE })
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      total += chunk.length
+      if (total > MEDIA_MAX_BYTES) {
+        await res.body.cancel().catch(() => {})
+        throw new ORPCError("BAD_REQUEST", { message: "This image cannot be edited." })
+      }
+      chunks.push(chunk)
+    }
+  } catch (error) {
+    if (error instanceof ORPCError) throw error
+    throw new ORPCError("SERVICE_UNAVAILABLE", { message: UNREADABLE })
+  }
+  return { bytes: Buffer.concat(chunks), type }
+}
+
+/**
+ * The stored bytes of a library photo, so the dashboard can draw it on a canvas without depending on the bucket's or
+ * the storefront's CORS. Bundled pictures are read from the storefront, external ones from their URL (capped, images only).
+ */
+export async function readMediaFile(
+  db: Db,
+  services: { storage: Storage | null; http?: typeof fetch; webUrl: string },
+  id: string,
+): Promise<File> {
+  const [row] = await db
+    .select()
+    .from(media)
+    .where(and(eq(media.id, id), sql`${media.confirmedAt} is not null`))
+  if (!row) throw new ORPCError("NOT_FOUND", { message: "Media not found." })
+  const http = services.http ?? fetch
+  let bytes: Uint8Array
+  let type = row.mime
+  if (row.source === "bucket") {
+    if (!services.storage)
+      throw new ORPCError("PRECONDITION_FAILED", { message: "Image storage is not configured here." })
+    let read: Uint8Array | null
+    try {
+      read = await services.storage.read(row.key, MEDIA_MAX_BYTES)
+    } catch (error) {
+      if (error instanceof Error && error.message === TOO_LARGE)
+        throw new ORPCError("BAD_REQUEST", { message: "This image cannot be edited." })
+      throw new ORPCError("SERVICE_UNAVAILABLE", { message: UNREADABLE })
+    }
+    if (!read) throw new ORPCError("NOT_FOUND", { message: "The image file is missing." })
+    bytes = read
+  } else {
+    const web = new URL(services.webUrl)
+    const url = row.source === "bundled" ? new URL(row.key, web) : URL.parse(row.key)
+    if (!url || (row.source === "bundled" && url.origin !== web.origin))
+      throw new ORPCError("BAD_REQUEST", { message: "This image cannot be edited." })
+      // An external url is the owner's, but where it redirects is not: never follow it to another host.
+    ;({ bytes, type } = await fetchImage(http, url, row.source === "bundled" ? "follow" : "error"))
+  }
+  return new File([bytes as Uint8Array<ArrayBuffer>], row.filename, { type })
+}
