@@ -15,7 +15,8 @@ alwaysApply: true
   screenshots) and `migrations.yml` (additive only, one open migration PR). CI uses the Turborepo remote cache on the-keep.
 - PR body follows `.github/pull_request_template.md` with screenshots from `pnpm pr:screenshots`. Merge conditions and
   the squash command are in `docs/pr-process.md`.
-- Production deploys on merge to `main` (`deploy.yml`): migrate Neon, deploy three Vercel projects, smoke test `/health`.
+- Production deploys on merge to `main` (`deploy.yml`): migrate Neon, deploy three Vercel projects (or the Dokploy
+  project `ceraghit-production` when the repo variable `PROD_TARGET` is `dokploy`, see `docs/deploy.md`), smoke test `/health`.
   Vercel builds only `main` (`deploymentEnabled` in each app's `vercel.json`); PRs use the Dokploy preview.
 - Agents never commit, push, or post review replies unless the owner authorises it in his own message; otherwise they
   show a diff summary and a suggested message.

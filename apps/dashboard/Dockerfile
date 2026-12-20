@@ -14,6 +14,9 @@ RUN pnpm install --frozen-lockfile
 COPY --from=pruner /app/out/full/ .
 ARG TURBO_API
 ARG TURBO_TEAM
+# deploy.yml builds production images with these (browser error tracking); empty for previews and staging.
+ARG NEXT_PUBLIC_GLITCHTIP_DSN
+ARG NEXT_PUBLIC_GLITCHTIP_ENV
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN --mount=type=secret,id=turbo_token,env=TURBO_TOKEN pnpm turbo build --filter=dashboard
 

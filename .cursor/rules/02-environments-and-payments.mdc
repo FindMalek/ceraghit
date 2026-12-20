@@ -7,7 +7,7 @@ alwaysApply: true
 
 | | local | preview (per PR) | production |
 | :-- | :-- | :-- | :-- |
-| host | your machine | Dokploy on the-keep | Vercel (api, web, dashboard) |
+| host | your machine | Dokploy on the-keep | Vercel (api, web, dashboard); Dokploy `ceraghit-production` once `PROD_TARGET=dokploy` |
 | database | `pnpm db:up` Postgres :5435 | Postgres per PR on the homelab | Neon |
 | files | optional Garage | Garage bucket `ceraghit-dev`, prefix `pr-<n>/` | Cloudflare R2 + public CDN url |
 | payments | demo gateway | demo gateway | no card gateway |
